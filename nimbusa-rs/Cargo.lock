@@ -195,6 +195,7 @@ name = "nimbusa"
 version = "1.0.0"
 dependencies = [
  "crossterm",
+ "libc",
  "ratatui",
  "serde",
  "serde_json",

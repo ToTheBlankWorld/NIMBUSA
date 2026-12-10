@@ -68,6 +68,9 @@ pub struct ShieldSnapshot {
     pub live_tx_pps: f64,
     pub uptime_ticks: u64,
     pub notes: Vec<String>,
+    /// True when another engine (daemon/TUI) owns the state files: this
+    /// instance still detects and publishes, but writes nothing.
+    pub state_locked: bool,
 }
 
 impl Default for ShieldSnapshot {
@@ -113,6 +116,7 @@ impl Default for ShieldSnapshot {
             live_tx_pps: 0.0,
             uptime_ticks: 0,
             notes: vec![],
+            state_locked: false,
         }
     }
 }
@@ -143,6 +147,7 @@ pub struct Shield {
     pub snapshot: Arc<Mutex<ShieldSnapshot>>,
     pub tx: std::sync::mpsc::Sender<Command>,
     pub ctx: Arc<Mutex<Context>>,
+    done: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Shield {
@@ -157,18 +162,29 @@ impl Shield {
         let (tx, rx) = std::sync::mpsc::channel();
         let snap2 = snapshot.clone();
         let ctx2 = ctx.clone();
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done2 = done.clone();
         std::thread::Builder::new()
             .name("nimbusa-shield".into())
             .spawn(move || {
                 let mut engine = Engine::new(cfg, snap2, ctx2, rx);
                 engine.run();
+                done2.store(true, std::sync::atomic::Ordering::SeqCst);
             })
             .expect("spawn shield engine");
-        Shield { snapshot, tx, ctx }
+        Shield {
+            snapshot,
+            tx,
+            ctx,
+            done,
+        }
     }
 
     pub fn read(&self) -> ShieldSnapshot {
-        self.snapshot.lock().unwrap().clone()
+        self.snapshot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
     pub fn set_context(
         &self,
@@ -176,13 +192,23 @@ impl Shield {
         containers: Vec<(String, String)>,
         hour: usize,
     ) {
-        let mut c = self.ctx.lock().unwrap();
+        let mut c = self.ctx.lock().unwrap_or_else(|e| e.into_inner());
         c.domains = domains;
         c.containers = containers;
         c.hour = hour;
     }
     pub fn command(&self, c: Command) {
         let _ = self.tx.send(c);
+    }
+    /// Send Shutdown and wait for the engine thread to finish (including
+    /// finalizing any open incident). Without the wait, a short-lived CLI
+    /// process exits first and the engine is killed mid-finalize.
+    pub fn shutdown_and_wait(&self, timeout: std::time::Duration) {
+        self.command(Command::Shutdown);
+        let start = std::time::Instant::now();
+        while !self.done.load(std::sync::atomic::Ordering::SeqCst) && start.elapsed() < timeout {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 }
 
@@ -204,6 +230,16 @@ struct Engine {
 
     sim: Option<Simulation>,
     tick_n: u64,
+    /// Held flock fd when this engine owns the state files. `None` on Unix
+    /// means another engine is already running: this instance observes only.
+    lock_file: Option<std::fs::File>,
+    /// Cached publish-time probes (full audit verify + enforcement checks),
+    /// refreshed periodically instead of every tick.
+    verify_cache: Option<audit::Verification>,
+    last_verify_tick: u64,
+    cached_enforcing: bool,
+    cached_docker_guard: bool,
+    last_probe_tick: Option<u64>,
     last_health: u64,
     health: Report,
     last_baseline_save: u64,
@@ -223,7 +259,47 @@ struct Engine {
 
 const SERIES_LEN: usize = 120;
 
+/// Acquire the single-writer lock over the shared state files
+/// (baseline/incidents/mitigation/audit). Without it, a daemon + TUI (or two
+/// CLI simulations) interleave audit seq numbers and corrupt the chain.
+/// Unix: `flock(LOCK_EX|LOCK_NB)`. Other platforms: always the owner.
+#[cfg(unix)]
+fn acquire_engine_lock() -> Option<std::fs::File> {
+    use std::os::unix::io::AsRawFd;
+    let path = crate::paths::var("engine.lock");
+    if let Some(p) = path.parent() {
+        let _ = std::fs::create_dir_all(p);
+    }
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&path)
+        .ok()?;
+    let rc = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if rc == 0 {
+        Some(f)
+    } else {
+        None
+    }
+}
+
+#[cfg(not(unix))]
+fn acquire_engine_lock() -> Option<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(crate::paths::var("engine.lock"))
+        .ok()
+}
+
 impl Engine {
+    /// This engine may write shared state (false when another engine owns it).
+    fn writable(&self) -> bool {
+        self.lock_file.is_some()
+    }
+
     fn new(
         cfg: Config,
         snap: Arc<Mutex<ShieldSnapshot>>,
@@ -235,7 +311,14 @@ impl Engine {
         let mut mitigator = Mitigator::new();
         // reattach to whatever protection survived a restart, and check it is real
         mitigator.installed = mitigator.enforcing();
-        let auditor = Auditor::open(cfg.audit_enabled, &cfg.audit_anchor_cmd);
+        // Single-writer rule: only the lock holder may touch shared state.
+        // A second engine (e.g. CLI status while the daemon runs) observes.
+        let lock_file = acquire_engine_lock();
+        let writable = lock_file.is_some();
+        let mut auditor = Auditor::open(cfg.audit_enabled, &cfg.audit_anchor_cmd);
+        if !writable {
+            auditor.enabled = false;
+        }
         Engine {
             win: Window::new(cfg.window_seconds.max(60) * 2),
             prev_raw: telemetry::raw(),
@@ -248,6 +331,12 @@ impl Engine {
             current: None,
             sim: None,
             tick_n: 0,
+            lock_file,
+            verify_cache: None,
+            last_verify_tick: 0,
+            cached_enforcing: false,
+            cached_docker_guard: false,
+            last_probe_tick: None,
             last_health: 0,
             health: Report::default(),
             last_baseline_save: 0,
@@ -270,8 +359,14 @@ impl Engine {
     }
 
     fn run(&mut self) {
+        if !self.writable() {
+            self.note("another shield engine owns the state files — this instance is observe-only for writes".into());
+        }
         // an initial publish so the UI has something before the first tick lands
         self.publish(&Assessment::default());
+        // Tick once immediately: short-lived CLI engines must not wait a full
+        // sample interval for their first real assessment.
+        self.tick();
         loop {
             let interval = self.cfg.sample_interval_secs.max(1);
             // drain commands, waiting up to one interval for the next one
@@ -279,19 +374,26 @@ impl Engine {
                 .rx
                 .recv_timeout(std::time::Duration::from_secs(interval))
             {
-                Ok(Command::Shutdown) => break,
+                Ok(Command::Shutdown) => {
+                    self.finalize_incident();
+                    break;
+                }
                 Ok(c) => {
                     self.handle(c);
                     // keep draining without blocking
                     while let Ok(c) = self.rx.try_recv() {
                         if matches!(c, Command::Shutdown) {
+                            self.finalize_incident();
                             return;
                         }
                         self.handle(c);
                     }
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                Err(_) => break,
+                Err(_) => {
+                    self.finalize_incident();
+                    break;
+                }
             }
             self.tick();
         }
@@ -301,13 +403,33 @@ impl Engine {
         match c {
             Command::Enable => {
                 self.cfg.ddos_enabled = true;
-                let o = self.mitigator.install();
-                self.mitigator.installed = self.mitigator.enforcing();
-                self.note(format!("shield enabled — {}", summarize(&o)));
+                if self.writable() {
+                    let o = self.mitigator.install();
+                    self.mitigator.installed = self.mitigator.enforcing();
+                    self.auditor.record(
+                        "SHIELD_STATE",
+                        "-",
+                        "NORMAL",
+                        "enable",
+                        &summarize(&o),
+                    );
+                    self.note(format!("shield enabled — {}", summarize(&o)));
+                } else {
+                    self.note("enable ignored: another engine owns the state files".into());
+                }
             }
             Command::Disable => {
                 self.cfg.ddos_enabled = false;
-                self.mitigator.rollback();
+                if self.writable() {
+                    let o = self.mitigator.rollback();
+                    self.auditor.record(
+                        "SHIELD_STATE",
+                        "-",
+                        "NORMAL",
+                        "disable",
+                        &summarize(&o),
+                    );
+                }
                 self.note("shield disabled — automatic rules released".into());
             }
             Command::Simulate(s) => {
@@ -319,13 +441,23 @@ impl Engine {
                 self.note("simulation stopped".into());
             }
             Command::ForceRecover => {
-                let o = self.mitigator.rollback();
-                if let Some(inc) = self.current.as_mut() {
-                    inc.note("MANUAL_RECOVER", "operator forced rollback", "");
+                if self.writable() {
+                    let o = self.mitigator.rollback();
+                    let id = self.current_id().to_string();
+                    let h = self
+                        .auditor
+                        .record("ROLLBACK", &id, "RECOVERING", "manual-recover", &summarize(&o))
+                        .map(|r| r.hash)
+                        .unwrap_or_default();
+                    if let Some(inc) = self.current.as_mut() {
+                        inc.note("MANUAL_RECOVER", "operator forced rollback", &h);
+                    }
+                    self.finalize_incident();
+                    self.note(format!("manual recovery — {}", summarize(&o)));
+                } else {
+                    self.note("manual recovery ignored: another engine owns the state files".into());
                 }
-                self.finalize_incident();
                 self.recovery = Machine::default();
-                self.note(format!("manual recovery — {}", summarize(&o)));
             }
             Command::ReloadConfig(cfg) => {
                 self.cfg = cfg;
@@ -336,7 +468,7 @@ impl Engine {
     }
 
     fn note(&mut self, s: String) {
-        let mut snap = self.snap.lock().unwrap();
+        let mut snap = self.snap.lock().unwrap_or_else(|e| e.into_inner());
         if snap.notes.len() >= 8 {
             snap.notes.remove(0);
         }
@@ -345,7 +477,7 @@ impl Engine {
 
     fn tick(&mut self) {
         self.tick_n += 1;
-        let ctx = self.ctx.lock().unwrap().clone();
+        let ctx = self.ctx.lock().unwrap_or_else(|e| e.into_inner()).clone();
 
         // ---- COLLECT ------------------------------------------------------
         let (raw, mut sample, census) = telemetry::tick(&self.prev_raw);
@@ -428,7 +560,9 @@ impl Engine {
         if self.cfg.ddos_enabled {
             self.drive(&assessment);
         }
-        self.mitigator.prune();
+        if self.writable() {
+            self.mitigator.prune();
+        }
 
         // ---- series for the UI graphs -------------------------------------
         push_series(&mut self.ser_rps, assessment.metrics.rps as u64);
@@ -437,7 +571,7 @@ impl Engine {
         push_series(&mut self.ser_score, assessment.score as u64);
 
         // periodic persistence (never every tick — atomic writes cost a rename)
-        if epoch().saturating_sub(self.last_baseline_save) >= 30 {
+        if self.writable() && epoch().saturating_sub(self.last_baseline_save) >= 30 {
             self.baseline.save();
             self.last_baseline_save = epoch();
         }
@@ -459,6 +593,11 @@ impl Engine {
             health_down: self.health.unavailable() > 0,
         };
         let actions = self.recovery.step(input, &self.cfg);
+        if !self.writable() {
+            // Another engine owns mitigation/audit/incident writes. This
+            // instance still tracks the state machine for its snapshot.
+            return;
+        }
 
         for act in actions {
             match act {
@@ -621,7 +760,9 @@ impl Engine {
                 inc.availability_pct()
             ));
             self.store.incidents.push(inc);
-            incident::save(&self.store);
+            if self.writable() {
+                incident::save(&mut self.store);
+            }
             // downtime accounting resets for the next episode
             self.recovery.downtime_secs = 0;
         }
@@ -632,7 +773,24 @@ impl Engine {
     }
 
     fn publish(&mut self, a: &Assessment) {
-        let v = audit::verify_path(&self.auditor.local.path);
+        // Full-chain verification is O(chain) and the enforcement probes
+        // fork; both are refreshed periodically, not every tick. (The
+        // `audit verify` CLI always walks the whole chain on demand.)
+        if self.verify_cache.is_none()
+            || self.tick_n.saturating_sub(self.last_verify_tick) >= 30
+        {
+            let v = audit::verify_path(&self.auditor.local.path);
+            self.last_verify_tick = self.tick_n;
+            self.verify_cache = Some(v);
+        }
+        let v = self.verify_cache.clone().unwrap_or_default();
+        if self.last_probe_tick.is_none_or(|t| self.tick_n.saturating_sub(t) >= 6) {
+            self.last_probe_tick = Some(self.tick_n);
+            self.cached_enforcing = self.mitigator.enforcing();
+            self.cached_docker_guard = self.mitigator.capable
+                && crate::util::run("iptables", &["-S", "DOCKER-USER"])
+                    .contains(mitigate_chain());
+        }
         let anchor_state = match self.auditor.anchor.as_ref() {
             None => "local hash chain only".to_string(),
             Some(an) if an.failures > 0 => {
@@ -655,7 +813,7 @@ impl Engine {
         let snap = ShieldSnapshot {
             enabled: self.cfg.ddos_enabled,
             capable: self.mitigator.capable,
-            enforcing: self.mitigator.enforcing(),
+            enforcing: self.cached_enforcing,
             level: self.mitigator.level(),
             active_rules: active.len(),
             blocked_sources: self.mitigator.blocked_count(),
@@ -663,8 +821,7 @@ impl Engine {
             has_conn_limit: self.mitigator.has(RuleKind::ConnLimit),
             has_filtering: self.mitigator.has(RuleKind::BlockIp)
                 || self.mitigator.has(RuleKind::BlockNet),
-            has_docker_guard: self.mitigator.capable
-                && crate::util::run("iptables", &["-S", "DOCKER-USER"]).contains(mitigate_chain()),
+            has_docker_guard: self.cached_docker_guard,
             recovery: self.recovery.clone(),
             baseline_warm: self.baseline.warm(&self.cfg),
             baseline_pct: self.baseline.warmup_pct(&self.cfg),
@@ -698,10 +855,16 @@ impl Engine {
             live_rx_pps: self.live_rx_pps,
             live_tx_pps: self.live_tx_pps,
             uptime_ticks: self.tick_n,
-            notes: self.snap.lock().unwrap().notes.clone(),
+            notes: self
+                .snap
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .notes
+                .clone(),
+            state_locked: !self.writable(),
             assessment: a.clone(),
         };
-        *self.snap.lock().unwrap() = snap;
+        *self.snap.lock().unwrap_or_else(|e| e.into_inner()) = snap;
     }
 }
 
@@ -778,5 +941,52 @@ pub fn posture(s: &ShieldSnapshot) -> (&'static str, &'static str) {
             "attack subsided · verifying health before rollback",
         ),
         _ => ("UNDER ATTACK", "active mitigation in progress"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(unix)]
+    use super::*;
+    #[cfg(unix)]
+    use std::time::Duration;
+
+    #[cfg(unix)]
+    fn test_cfg() -> Config {
+        Config {
+            sample_interval_secs: 1,
+            ..Config::default()
+        }
+    }
+
+    #[cfg(unix)]
+    fn poll_until<F: Fn(&ShieldSnapshot) -> bool>(sh: &Shield, what: &str, f: F) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(8);
+        while std::time::Instant::now() < deadline {
+            if f(&sh.read()) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("timed out waiting for {what}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn engine_ticks_immediately_and_second_engine_is_locked_out() {
+        // One combined test: two engine tests running in parallel would race
+        // for the single-writer lock and flake each other.
+        let a = Shield::spawn(test_cfg());
+        // tick-on-start: a real assessment well within one sample interval.
+        poll_until(&a, "first tick", |s| s.assessment.at > 0);
+        // uptime_ticks>=1: the default snapshot has state_locked=false too,
+        // so only a published snapshot proves ownership either way.
+        poll_until(&a, "first engine owning the lock", |s| {
+            s.uptime_ticks >= 1 && !s.state_locked
+        });
+        let b = Shield::spawn(test_cfg());
+        poll_until(&b, "second engine reporting locked", |s| s.state_locked);
+        b.shutdown_and_wait(Duration::from_secs(5));
+        a.shutdown_and_wait(Duration::from_secs(5));
     }
 }

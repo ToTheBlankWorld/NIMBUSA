@@ -73,8 +73,10 @@ USER MANAGEMENT\n\
     );
 }
 
-/// Run one shield tick synchronously and read the result. Used by the CLI so it
-/// reflects the real engine without needing the daemon to already run.
+/// Run the shield engine until it has produced two real ticks, then read the
+/// result. Used by the CLI so it reflects the real detector without needing
+/// the daemon to already run. (The first tick is immediate but has a zero
+/// sample delta; the second, one interval later, carries real rates.)
 fn quick_snapshot(cfg: &Config) -> engine::ShieldSnapshot {
     let shield = Shield::spawn(cfg.clone());
     let (svcs, doms) = docker_snapshot();
@@ -86,10 +88,14 @@ fn quick_snapshot(cfg: &Config) -> engine::ShieldSnapshot {
             .collect(),
         hour,
     );
-    // give the engine two ticks so a sample delta exists
-    std::thread::sleep(std::time::Duration::from_millis(400));
-    let s = shield.read();
-    shield.command(SC::Shutdown);
+    let budget = std::time::Duration::from_secs(10 + cfg.sample_interval_secs * 2);
+    let start = std::time::Instant::now();
+    let mut s = shield.read();
+    while s.uptime_ticks < 2 && start.elapsed() < budget {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        s = shield.read();
+    }
+    shield.shutdown_and_wait(std::time::Duration::from_secs(5));
     s
 }
 
@@ -433,22 +439,39 @@ fn ddos(args: &[String], cfg: &Config) -> io::Result<()> {
             let shield = Shield::spawn(cfg.clone());
             shield.command(SC::ForceRecover);
             std::thread::sleep(std::time::Duration::from_millis(300));
-            shield.command(SC::Shutdown);
+            shield.shutdown_and_wait(std::time::Duration::from_secs(5));
             println!("forced rollback of automatic rules — permanent rules untouched");
         }
         "enable" => {
-            let mut m = crate::shield::mitigate::Mitigator::new();
-            let o = m.install();
-            println!("shield enforcement: {:?} applied, {:?} failed", o.applied, o.failed);
-            // persist enabled=true is a config concern; report capability
-            if !m.capable {
+            // Route through a real engine so the change is audited and the
+            // single-writer lock is honoured (a fresh Mitigator here used to
+            // flush the chain behind the running engine's back).
+            let shield = Shield::spawn(cfg.clone());
+            shield.command(SC::Enable);
+            std::thread::sleep(std::time::Duration::from_millis(800));
+            let s = shield.read();
+            shield.shutdown_and_wait(std::time::Duration::from_secs(5));
+            if s.state_locked {
+                println!("enable ignored: another shield engine owns the state files");
+            } else if s.enforcing {
+                println!("shield enforcement armed");
+            } else if s.capable {
+                println!("shield enforcement requested — see audit log for details");
+            } else {
                 println!("note: not privileged or ipset/iptables missing — observe-only");
             }
         }
         "disable" => {
-            let mut m = crate::shield::mitigate::Mitigator::new();
-            m.rollback();
-            println!("shield automatic rules released (permanent firewall untouched)");
+            let shield = Shield::spawn(cfg.clone());
+            shield.command(SC::Disable);
+            std::thread::sleep(std::time::Duration::from_millis(800));
+            let s = shield.read();
+            shield.shutdown_and_wait(std::time::Duration::from_secs(5));
+            if s.state_locked {
+                println!("disable ignored: another shield engine owns the state files");
+            } else {
+                println!("shield automatic rules released (permanent firewall untouched)");
+            }
         }
         "daemon" => return daemon(cfg),
         "simulate" if args.len() > 1 => return simulate(&args[1..], cfg),
@@ -579,7 +602,7 @@ fn simulate(args: &[String], cfg: &Config) -> io::Result<()> {
             inc.id, inc.id
         );
     }
-    shield.command(SC::Shutdown);
+    shield.shutdown_and_wait(std::time::Duration::from_secs(5));
     Ok(())
 }
 
