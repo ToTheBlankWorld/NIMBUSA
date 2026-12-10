@@ -350,7 +350,9 @@ fn render_sources(f: &mut Frame, area: Rect, s: &ShieldSnapshot) {
                 };
                 Row::new(vec![
                     Cell::from(sp.ip.clone()),
-                    Cell::from(nimbusa::util::geo(&sp.ip)),
+                    // No geo lookup on the render thread (it forks
+                    // geoiplookup per uncached IP); CLI `ddos top` shows it.
+                    Cell::from(Span::styled("—", Style::default().fg(Color::DarkGray))),
                     Cell::from(format!("{}", sp.requests)),
                     Cell::from(format!("{}", sp.connections)),
                     Cell::from(Span::styled(
@@ -367,7 +369,7 @@ fn render_sources(f: &mut Frame, area: Rect, s: &ShieldSnapshot) {
             .map(|(ip, n)| {
                 Row::new(vec![
                     Cell::from(ip.clone()),
-                    Cell::from(nimbusa::util::geo(ip)),
+                    Cell::from(Span::styled("—", Style::default().fg(Color::DarkGray))),
                     Cell::from(format!("{}", n)),
                     Cell::from("-"),
                     Cell::from("-"),

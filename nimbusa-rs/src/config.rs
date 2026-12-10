@@ -136,7 +136,13 @@ fn parse_pairs(src: &str) -> HashMap<String, String> {
         }
         if let Some((k, v)) = line.split_once('=') {
             let key = k.trim().to_lowercase();
-            let val = v.trim().trim_matches('"').trim().to_string();
+            let v = v.trim();
+            // strip exactly one pair of surrounding quotes, if present
+            let val = if v.len() >= 2 && v.starts_with('"') && v.ends_with('"') {
+                v[1..v.len() - 1].to_string()
+            } else {
+                v.to_string()
+            };
             let full = if section.is_empty() {
                 key
             } else {
@@ -346,10 +352,28 @@ impl Config {
             "health.timeout_secs capped at 30"
         );
         fix!(
-            self.min_rps_for_signal < 0.0,
+            !self.min_rps_for_signal.is_finite() || self.min_rps_for_signal < 0.0,
             min_rps_for_signal,
             3.0,
             "detection.min_rps_for_signal must be >= 0"
+        );
+        fix!(
+            !(0.0..=1e9).contains(&self.source_rpm_threshold),
+            source_rpm_threshold,
+            600.0,
+            "mitigation.source_rpm_threshold must be finite and >= 0 — set to 600"
+        );
+        fix!(
+            self.baseline_freeze_score > 100,
+            baseline_freeze_score,
+            50,
+            "baseline.freeze_score must be <= 100 — set to 50"
+        );
+        fix!(
+            self.health_interval_secs == 0,
+            health_interval_secs,
+            20,
+            "health.interval_secs must be >= 1 — set to 20"
         );
 
         // thresholds must be strictly increasing, or a score can never land in a band
@@ -519,6 +543,18 @@ mod tests {
         assert_eq!(l.config.block_ttl_secs, 30);
         assert_eq!(l.config.max_auto_blocks, 1);
         assert_eq!(l.warnings.len(), 2);
+    }
+
+    #[test]
+    fn nan_and_inf_values_are_clamped() {
+        let l = Config::parse_toml(
+            "[detection]\nmin_rps_for_signal = NaN\n[mitigation]\nsource_rpm_threshold = inf\n[health]\ninterval_secs = 0\n[baseline]\nfreeze_score = 250\n",
+        );
+        assert_eq!(l.config.min_rps_for_signal, 3.0);
+        assert_eq!(l.config.source_rpm_threshold, 600.0);
+        assert_eq!(l.config.health_interval_secs, 20);
+        assert_eq!(l.config.baseline_freeze_score, 50);
+        assert!(l.config.min_rps_for_signal.is_finite());
     }
 
     #[test]

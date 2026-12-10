@@ -312,7 +312,11 @@ pub fn write_atomic(path: &std::path::Path, data: &str) -> std::io::Result<()> {
     if let Some(p) = path.parent() {
         std::fs::create_dir_all(p)?;
     }
-    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    // pid + monotonic counter: concurrent writers in one process (engine +
+    // gather threads) must never share a temp name.
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("tmp{}.{}", std::process::id(), n));
     std::fs::write(&tmp, data)?;
     std::fs::rename(&tmp, path)
 }

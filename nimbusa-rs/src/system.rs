@@ -384,8 +384,18 @@ pub fn reg_update() -> HashMap<String, IpRec> {
             if let Ok(mut file) = fs::File::open(f) {
                 let _ = file.seek(SeekFrom::Start(start));
                 let mut pos = start;
-                for line in BufReader::new(file).lines().map_while(Result::ok) {
-                    pos += line.len() as u64 + 1;
+                // Byte-accurate advance via read_until: counting
+                // `line.len() + 1` overshoots past EOF on a partial last
+                // line (start > size next pass -> whole file re-parsed and
+                // attempts double-counted) and drifts on CRLF endings.
+                let mut reader = BufReader::new(file);
+                loop {
+                    let mut raw: Vec<u8> = Vec::new();
+                    match reader.read_until(b'\n', &mut raw) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => pos += n as u64,
+                    }
+                    let line = String::from_utf8_lossy(&raw);
                     if line.contains("Failed password")
                         || line.contains("Invalid user")
                         || line.contains("authenticating")
@@ -485,6 +495,50 @@ pub const SUBS: [&str; 7] = [
     "All",
 ];
 
+/// Parse a registry timestamp into (month, comparable key). Handles both
+/// ISO (`2026-12-10 11:00:00`, from `ts_of` on ISO logs / `now_str`) and
+/// syslog (`Dec 10 11:00:00`) shapes — the shapes the registry actually
+/// contains, mixed. Comparing them lexically (the old "New" filter) was
+/// meaningless across formats.
+fn ts_parse(s: &str) -> Option<(u64, u64)> {
+    let key = |m: u64, d: u64, hh: u64, mm: u64, ss: u64| ((m * 32 + d) * 24 + hh) * 3600 + mm * 60 + ss;
+    let b = s.as_bytes();
+    if b.len() >= 19 && b[4] == b'-' {
+        // ISO: YYYY-MM-DD HH:MM:SS
+        let num = |a: usize, n: usize| s.get(a..a + n)?.parse::<u64>().ok();
+        let (mo, d) = (num(5, 2)?, num(8, 2)?);
+        let (hh, mm, ss) = (num(11, 2)?, num(14, 2)?, num(17, 2)?);
+        return Some((mo, key(mo, d, hh, mm, ss)));
+    }
+    let p: Vec<&str> = s.split_whitespace().collect();
+    if p.len() >= 3 {
+        let mo = match p[0] {
+            "Jan" => 1, "Feb" => 2, "Mar" => 3, "Apr" => 4, "May" => 5, "Jun" => 6,
+            "Jul" => 7, "Aug" => 8, "Sep" => 9, "Oct" => 10, "Nov" => 11, "Dec" => 12,
+            _ => return None,
+        };
+        let d: u64 = p[1].parse().ok()?;
+        let t: Vec<u64> = p[2].split(':').filter_map(|x| x.parse().ok()).collect();
+        if t.len() == 3 {
+            return Some((mo, key(mo, d, t[0], t[1], t[2])));
+        }
+    }
+    None
+}
+
+fn within_last_day(first: &str, cutoff: &str) -> bool {
+    let (cm, ck) = match ts_parse(cutoff) {
+        Some(x) => x,
+        None => return false,
+    };
+    match ts_parse(first) {
+        Some((_, k)) if k >= ck => true,
+        // Year wrap: a December entry seen in early January can be <24h old.
+        Some((m, _)) if cm == 1 && m == 12 => true,
+        _ => false,
+    }
+}
+
 pub fn reg_filter(reg: &HashMap<String, IpRec>, which: usize) -> Vec<(String, IpRec)> {
     let mut v: Vec<(String, IpRec)> = reg.iter().map(|(k, r)| (k.clone(), r.clone())).collect();
     let cutoff = if which == 4 {
@@ -499,7 +553,7 @@ pub fn reg_filter(reg: &HashMap<String, IpRec>, which: usize) -> Vec<(String, Ip
         1 => v.retain(|(_, e)| e.banned || e.blacklisted),
         2 => v.retain(|(_, e)| e.whitelisted),
         3 => v.retain(|(_, e)| e.attempts > 0 && !e.banned && !e.blacklisted && !e.whitelisted),
-        4 => v.retain(|(_, e)| !e.first.is_empty() && e.first.as_str() >= cutoff.as_str()),
+        4 => v.retain(|(_, e)| within_last_day(&e.first, &cutoff)),
         5 => v.retain(|(_, e)| e.logins > 0),
         _ => {}
     }
@@ -536,10 +590,15 @@ pub fn sessions() -> Vec<Sess> {
         .lines()
         .filter_map(|l| {
             let p: Vec<&str> = l.split_whitespace().collect();
-            if p.len() >= 5 {
-                let from = p[p.len() - 1]
-                    .trim_matches(|c| c == '(' || c == ')')
-                    .to_string();
+            // Local sessions have only 4 fields (user tty date time); remote
+            // sessions append "(host)". Both are real sessions.
+            if p.len() >= 4 {
+                let last = p[p.len() - 1];
+                let from = if last.starts_with('(') {
+                    last.trim_matches(|c| c == '(' || c == ')').to_string()
+                } else {
+                    String::new()
+                };
                 let country = if valid_ip(&from).is_some() {
                     geo(&from)
                 } else {
@@ -619,7 +678,14 @@ pub fn users_list() -> Vec<UserRow> {
         {
             continue;
         }
-        let ll = sh(&format!("lastlog -u {}", p[0]));
+        // p[0] comes from /etc/passwd (root-managed), but never interpolate
+        // an unvalidated name into a shell string: skip the probes instead.
+        let name_ok = valid_username(p[0]);
+        let ll = if name_ok {
+            sh(&format!("lastlog -u {}", p[0]))
+        } else {
+            String::new()
+        };
         let last = ll
             .lines()
             .nth(1)
@@ -642,11 +708,15 @@ pub fn users_list() -> Vec<UserRow> {
                 }
             })
             .unwrap_or_default();
-        let locked = sh(&format!("passwd -S {}", p[0]))
-            .split_whitespace()
-            .nth(1)
-            .map(|s| s.starts_with('L'))
-            .unwrap_or(false);
+        let locked = if name_ok {
+            sh(&format!("passwd -S {}", p[0]))
+                .split_whitespace()
+                .nth(1)
+                .map(|s| s.starts_with('L'))
+                .unwrap_or(false)
+        } else {
+            false
+        };
         rows.push(UserRow {
             user: p[0].into(),
             uid: p[2].into(),
@@ -655,7 +725,11 @@ pub fn users_list() -> Vec<UserRow> {
             locked,
             key: std::path::Path::new(&format!("{}/.ssh/authorized_keys", p[5])).exists(),
             last,
-            groups: sh(&format!("id -nG {}", p[0])),
+            groups: if name_ok {
+                sh(&format!("id -nG {}", p[0]))
+            } else {
+                String::new()
+            },
             access: uid == 0 || access_grp.contains(p[0]),
         });
     }
@@ -670,15 +744,23 @@ pub fn kick_session(s: &Sess) -> String {
     if s.tty.is_empty() || !s.tty.chars().all(|c| c.is_ascii_alphanumeric() || c == '/') {
         return "refused: invalid tty".into();
     }
-    run("pkill", &["-KILL", "-t", &s.tty]);
-    format!("kicked {}", s.tty)
+    let (ok, out) = run_status("pkill", &["-KILL", "-t", &s.tty]);
+    if ok {
+        format!("kicked {}", s.tty)
+    } else {
+        format!("kick failed for {}: {}", s.tty, out.lines().next().unwrap_or("").trim())
+    }
 }
 pub fn grant_sudo(user: &str) -> String {
     if !valid_username(user) {
         return "refused: invalid username".into();
     }
-    run("usermod", &["-aG", "sudo", user]);
-    format!("granted sudo to {}", user)
+    let (ok, out) = run_status("usermod", &["-aG", "sudo", user]);
+    if ok {
+        format!("granted sudo to {}", user)
+    } else {
+        format!("grant sudo failed: {}", out.lines().next().unwrap_or("").trim())
+    }
 }
 pub fn revoke_sudo(user: &str) -> String {
     if user == "root" {
@@ -687,10 +769,18 @@ pub fn revoke_sudo(user: &str) -> String {
     if !valid_username(user) {
         return "refused: invalid username".into();
     }
+    let mut failed: Vec<String> = Vec::new();
     for g in ["sudo", "admin", "wheel"] {
-        run("gpasswd", &["-d", user, g]);
+        let (ok, out) = run_status("gpasswd", &["-d", user, g]);
+        if !ok {
+            failed.push(format!("{g}: {}", out.lines().next().unwrap_or("").trim()));
+        }
     }
-    format!("revoked sudo from {}", user)
+    if failed.is_empty() {
+        format!("revoked sudo from {}", user)
+    } else {
+        format!("revoke sudo partially failed: {}", failed.join("; "))
+    }
 }
 pub fn del_user(user: &str) -> String {
     if user == "root" {
@@ -858,12 +948,13 @@ pub fn grant_access(user: &str) -> String {
             user
         );
     }
-    run("groupadd", &["-f", paths::ACCESS_GROUP]);
-    run("usermod", &["-aG", paths::ACCESS_GROUP, user]);
-    format!(
-        "granted nimbusa access to {} — they can now run: nimbusa",
-        user
-    )
+    let _ = run_status("groupadd", &["-f", paths::ACCESS_GROUP]);
+    let (ok, out) = run_status("usermod", &["-aG", paths::ACCESS_GROUP, user]);
+    if ok {
+        format!("granted nimbusa access to {} — they can now run: nimbusa", user)
+    } else {
+        format!("grant access failed: {}", out.lines().next().unwrap_or("").trim())
+    }
 }
 pub fn revoke_access(user: &str) -> String {
     if user == "root" {
@@ -872,6 +963,34 @@ pub fn revoke_access(user: &str) -> String {
     if !valid_username(user) {
         return "refused: invalid username".into();
     }
-    run("gpasswd", &["-d", user, paths::ACCESS_GROUP]);
-    format!("revoked nimbusa access from {}", user)
+    let (ok, out) = run_status("gpasswd", &["-d", user, paths::ACCESS_GROUP]);
+    if ok {
+        format!("revoked nimbusa access from {}", user)
+    } else {
+        format!("revoke access failed: {}", out.lines().next().unwrap_or("").trim())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ts_parse_handles_iso_and_syslog() {
+        let iso = ts_parse("2026-12-10 11:00:00").unwrap();
+        let sys = ts_parse("Dec 10 11:00:00").unwrap();
+        assert_eq!(iso, sys, "same instant, both log shapes");
+        assert_eq!(iso.0, 12);
+        assert!(ts_parse("garbage").is_none());
+    }
+
+    #[test]
+    fn within_last_day_compares_across_formats() {
+        // cutoff 2026-12-09 11:00:00; entry in syslog shape an hour after it
+        assert!(within_last_day("Dec  9 12:00:00", "2026-12-09 11:00:00"));
+        assert!(!within_last_day("Dec  8 10:00:00", "2026-12-09 11:00:00"));
+        assert!(within_last_day("2026-12-09 12:00:00", "2026-12-09 11:00:00"));
+        // year wrap: December entry, January cutoff
+        assert!(within_last_day("Dec 31 23:30:00", "2027-01-01 00:30:00"));
+    }
 }

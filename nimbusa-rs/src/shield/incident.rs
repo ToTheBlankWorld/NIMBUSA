@@ -168,7 +168,7 @@ impl Incident {
         if !a.metrics.top_endpoint.is_empty() && a.score >= self.peak_score.saturating_sub(10) {
             self.target_endpoint = a.metrics.top_endpoint.clone();
         }
-        if !a.metrics.top_domain.is_empty() {
+        if !a.metrics.top_domain.is_empty() && a.score >= self.peak_score.saturating_sub(10) {
             self.target_domain = a.metrics.top_domain.clone();
         }
     }
@@ -205,13 +205,14 @@ pub fn load() -> Store {
     }
 }
 
-pub fn save(store: &Store) {
-    let mut s = store.clone();
-    if s.incidents.len() > MAX_INCIDENTS {
-        let drop = s.incidents.len() - MAX_INCIDENTS;
-        s.incidents.drain(0..drop);
+pub fn save(store: &mut Store) {
+    // Trim the live store too, not just the written copy, so a long-running
+    // engine cannot grow it without bound.
+    if store.incidents.len() > MAX_INCIDENTS {
+        let drop = store.incidents.len() - MAX_INCIDENTS;
+        store.incidents.drain(0..drop);
     }
-    if let Ok(j) = serde_json::to_string_pretty(&s) {
+    if let Ok(j) = serde_json::to_string_pretty(store) {
         let _ = write_atomic(&paths::ddos("incidents.json"), &j);
     }
 }

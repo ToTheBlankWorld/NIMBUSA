@@ -404,13 +404,9 @@ pub fn migrate_path(path: &std::path::Path) -> Result<String, String> {
 
     // fresh chain: genesis MIGRATION record. prev_hash stays GENESIS so the new
     // chain verifies normally; the legacy fingerprint lives in `detail`, which
-    // the record's own hash covers.
-    std::fs::write(path, "").map_err(|e| e.to_string())?;
-    let mut sink = LocalHashChainSink {
-        path: path.to_path_buf(),
-        head: GENESIS.to_string(),
-        seq: 0,
-    };
+    // the record's own hash covers. Written to a temp file and renamed over
+    // the old chain — never truncate-then-append (a crash in that window
+    // would leave an empty chain).
     let mut r = Record {
         seq: 0,
         ts: stamp,
@@ -430,7 +426,13 @@ pub fn migrate_path(path: &std::path::Path) -> Result<String, String> {
         hash: String::new(),
     };
     r.hash = r.compute_hash();
-    sink.append(&r).map_err(|e| e.to_string())?;
+    let line = serde_json::to_string(&r).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    std::fs::write(&tmp, format!("{line}\n")).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })?;
     Ok(format!(
         "migrated: sealed {} legacy records (sha256 {}…), archived to {}; new chain genesis written",
         legacy_records,

@@ -128,7 +128,7 @@ fn main() -> io::Result<()> {
     execute!(term.backend_mut(), LeaveAlternateScreen)?;
     term.show_cursor()?;
     if let Some(sh) = &app.shield {
-        sh.command(SC::Shutdown);
+        sh.shutdown_and_wait(std::time::Duration::from_secs(5));
     }
     res
 }
@@ -172,20 +172,21 @@ fn gather() -> Snapshot {
             )
         });
         let h_inv = sc.spawn(service_inventory);
-        s.ov = h_ov.join().unwrap();
-        let (svcs, doms) = h_dock.join().unwrap();
+        // A panicking collector thread degrades its panel, never the TUI.
+        s.ov = h_ov.join().unwrap_or_default();
+        let (svcs, doms) = h_dock.join().unwrap_or_default();
         s.svcs = svcs;
         s.doms = doms;
-        s.reg = h_reg.join().unwrap();
-        s.sess = h_sess.join().unwrap();
-        s.users = h_users.join().unwrap();
-        s.ssh = h_ssh.join().unwrap();
-        let (th, td, tt, ifc) = h_traf.join().unwrap();
+        s.reg = h_reg.join().unwrap_or_default();
+        s.sess = h_sess.join().unwrap_or_default();
+        s.users = h_users.join().unwrap_or_default();
+        s.ssh = h_ssh.join().unwrap_or_default();
+        let (th, td, tt, ifc) = h_traf.join().unwrap_or_default();
         s.t_hourly = th;
         s.t_daily = td;
         s.t_today = tt;
         s.iface = ifc;
-        s.inventory = h_inv.join().unwrap();
+        s.inventory = h_inv.join().unwrap_or_default();
     });
     s.ssh.attackers = s.reg.values().filter(|e| e.attempts > 0).count();
     s.ban_count = s.reg.values().filter(|e| e.banned).count();
@@ -479,6 +480,14 @@ fn run_app<B: Backend>(term: &mut Terminal<B>, app: &mut App) -> io::Result<()> 
     }
 }
 
+/// Did an action actually succeed? Status strings from refused/failed
+/// operations start with refused/failed — counters and optimistic UI state
+/// must only move on success.
+fn action_ok(status: &str) -> bool {
+    let l = status.to_lowercase();
+    !(l.starts_with("refused") || l.starts_with("failed") || l.contains("not installed"))
+}
+
 fn handle_input(app: &mut App, code: KeyCode) {
     match code {
         KeyCode::Enter => {
@@ -487,21 +496,25 @@ fn handle_input(app: &mut App, code: KeyCode) {
                 match app.input {
                     Input::Whitelist => {
                         app.status = firewall::whitelist_add(&val);
-                        app.wl_count += 1;
-                        if let Some(ip) = valid_ip(&val) {
-                            app.set_ip(&ip, |e| {
-                                e.whitelisted = true;
-                                e.banned = false;
-                                e.blacklisted = false;
-                            });
+                        if action_ok(&app.status) {
+                            app.wl_count += 1;
+                            if let Some(ip) = valid_ip(&val) {
+                                app.set_ip(&ip, |e| {
+                                    e.whitelisted = true;
+                                    e.banned = false;
+                                    e.blacklisted = false;
+                                });
+                            }
                         }
                     }
                     Input::NewUser => app.status = create_user(&val),
                     _ => {
                         app.status = firewall::blacklist_add(&val);
-                        app.bl_count += 1;
-                        if let Some(ip) = valid_ip(&val) {
-                            app.set_ip(&ip, |e| e.blacklisted = true);
+                        if action_ok(&app.status) {
+                            app.bl_count += 1;
+                            if let Some(ip) = valid_ip(&val) {
+                                app.set_ip(&ip, |e| e.blacklisted = true);
+                            }
                         }
                     }
                 }
@@ -547,19 +560,31 @@ fn action(app: &mut App, code: KeyCode, _m: KeyModifiers) {
             if let Some(s) = app.svcs.get(app.sel[T_SERVICES]).cloned() {
                 match code {
                     KeyCode::Char('x') => {
-                        run("docker", &["stop", s.name.as_str()]);
+                        let (ok, out) = run_status("docker", &["stop", s.name.as_str()]);
                         app.kick();
-                        app.status = format!("stopped {}", s.name);
+                        app.status = if ok {
+                            format!("stopped {}", s.name)
+                        } else {
+                            format!("stop failed: {}", out.lines().next().unwrap_or("").trim())
+                        };
                     }
                     KeyCode::Char('s') => {
-                        run("docker", &["start", s.name.as_str()]);
+                        let (ok, out) = run_status("docker", &["start", s.name.as_str()]);
                         app.kick();
-                        app.status = format!("started {}", s.name);
+                        app.status = if ok {
+                            format!("started {}", s.name)
+                        } else {
+                            format!("start failed: {}", out.lines().next().unwrap_or("").trim())
+                        };
                     }
                     KeyCode::Char('R') => {
-                        run("docker", &["restart", s.name.as_str()]);
+                        let (ok, out) = run_status("docker", &["restart", s.name.as_str()]);
                         app.kick();
-                        app.status = format!("restarted {}", s.name);
+                        app.status = if ok {
+                            format!("restarted {}", s.name)
+                        } else {
+                            format!("restart failed: {}", out.lines().next().unwrap_or("").trim())
+                        };
                     }
                     KeyCode::Char('l') => {
                         app.popup = Some((
@@ -579,10 +604,16 @@ fn action(app: &mut App, code: KeyCode, _m: KeyModifiers) {
                         "curl",
                         &["-s", "-m8", "-o", "/dev/null", "-w", "%{http_code}", &url],
                     );
-                    let cert = sh(&format!(
-                        "echo | timeout 6 openssl s_client -servername {} -connect {}:443 2>/dev/null | openssl x509 -noout -enddate 2>/dev/null",
-                        d, d
-                    ));
+                    // d comes from a container label: never interpolate it
+                    // into a shell string unvalidated.
+                    let cert = if valid_domain(&d) {
+                        sh(&format!(
+                            "echo | timeout 6 openssl s_client -servername {} -connect {}:443 2>/dev/null | openssl x509 -noout -enddate 2>/dev/null",
+                            d, d
+                        ))
+                    } else {
+                        "(invalid domain label — cert check skipped)".to_string()
+                    };
                     app.popup = Some((
                         format!("domain {}", d),
                         format!("backend  {}\nHTTP     {}\n{}", c, code_s, cert),
@@ -739,28 +770,34 @@ fn sec_action(app: &mut App, code: KeyCode) {
         KeyCode::Char('b') => {
             if let Some(ip) = ip {
                 app.status = firewall::ban(&ip);
-                app.set_ip(&ip, |e| e.banned = true);
-                app.ban_count += 1;
+                if action_ok(&app.status) {
+                    app.set_ip(&ip, |e| e.banned = true);
+                    app.ban_count += 1;
+                }
                 app.kick();
             }
         }
         KeyCode::Char('B') => {
             if let Some(ip) = ip {
                 app.status = firewall::blacklist_add(&ip);
-                app.set_ip(&ip, |e| e.blacklisted = true);
-                app.bl_count += 1;
+                if action_ok(&app.status) {
+                    app.set_ip(&ip, |e| e.blacklisted = true);
+                    app.bl_count += 1;
+                }
                 app.kick();
             }
         }
         KeyCode::Char('W') => {
             if let Some(ip) = ip {
                 app.status = firewall::whitelist_add(&ip);
-                app.set_ip(&ip, |e| {
-                    e.whitelisted = true;
-                    e.banned = false;
-                    e.blacklisted = false;
-                });
-                app.wl_count += 1;
+                if action_ok(&app.status) {
+                    app.set_ip(&ip, |e| {
+                        e.whitelisted = true;
+                        e.banned = false;
+                        e.blacklisted = false;
+                    });
+                    app.wl_count += 1;
+                }
                 app.kick();
             }
         }
@@ -836,21 +873,35 @@ fn users_action(app: &mut App, code: KeyCode) {
                 if is_root {
                     app.status = "refused: cannot lock root".into();
                 } else {
-                    run("usermod", &["-L", u.user.as_str()]);
-                    app.set_user(&u.user, |r| r.locked = true);
-                    app.status = format!("locked {}", u.user);
+                    let (ok, out) = run_status("usermod", &["-L", u.user.as_str()]);
+                    if ok {
+                        app.set_user(&u.user, |r| r.locked = true);
+                        app.status = format!("locked {}", u.user);
+                    } else {
+                        app.status = format!("lock failed: {}", out.lines().next().unwrap_or("").trim());
+                    }
                     app.kick();
                 }
             }
             KeyCode::Char('U') => {
-                run("usermod", &["-U", u.user.as_str()]);
-                app.set_user(&u.user, |r| r.locked = false);
-                app.status = format!("unlocked {}", u.user);
-                app.kick();
+                if is_root {
+                    app.status = "refused: cannot unlock root".into();
+                } else {
+                    let (ok, out) = run_status("usermod", &["-U", u.user.as_str()]);
+                    if ok {
+                        app.set_user(&u.user, |r| r.locked = false);
+                        app.status = format!("unlocked {}", u.user);
+                    } else {
+                        app.status = format!("unlock failed: {}", out.lines().next().unwrap_or("").trim());
+                    }
+                    app.kick();
+                }
             }
             KeyCode::Char('G') => {
                 app.status = grant_sudo(&u.user);
-                app.set_user(&u.user, |r| r.sudo = true);
+                if action_ok(&app.status) {
+                    app.set_user(&u.user, |r| r.sudo = true);
+                }
                 app.kick();
             }
             KeyCode::Char('g') => {
@@ -858,10 +909,12 @@ fn users_action(app: &mut App, code: KeyCode) {
                     app.status = "refused: cannot revoke root's sudo".into();
                 } else {
                     app.status = revoke_sudo(&u.user);
-                    app.set_user(&u.user, |r| {
-                        r.sudo = false;
-                        r.access = false;
-                    });
+                    if action_ok(&app.status) {
+                        app.set_user(&u.user, |r| {
+                            r.sudo = false;
+                            r.access = false;
+                        });
+                    }
                     app.kick();
                 }
             }
@@ -2210,6 +2263,6 @@ fn render_debug(args: &[String]) {
         println!("{}", line.trim_end());
     }
     if let Some(sh) = &app.shield {
-        sh.command(SC::Shutdown);
+        sh.shutdown_and_wait(std::time::Duration::from_secs(5));
     }
 }

@@ -17,12 +17,29 @@ fn fw(args: &[&str]) -> String {
     run("bash", &argv)
 }
 
+/// `Some(reason)` when the helper script is not installed — callers must
+/// not report success for a command that never ran.
+fn fw_missing() -> Option<String> {
+    let script = paths::firewall_script();
+    if std::path::Path::new(&script).exists() {
+        None
+    } else {
+        Some(format!(
+            "failed: firewall helper not installed at {} (run scripts/install.sh)",
+            script
+        ))
+    }
+}
+
 /// Accept an IP, a CIDR, or a hostname — and nothing else.
 fn valid_target(x: &str) -> bool {
     valid_ip_or_cidr(x) || valid_domain(x)
 }
 
 pub fn blacklist_list() -> Vec<String> {
+    if fw_missing().is_some() {
+        return vec![];
+    }
     fw(&["list"])
         .lines()
         .map(|s| s.trim().to_string())
@@ -34,6 +51,9 @@ pub fn blacklist_add(x: &str) -> String {
     if !valid_target(x) {
         return format!("refused: '{}' is not a valid IP, CIDR or hostname", x);
     }
+    if let Some(e) = fw_missing() {
+        return e;
+    }
     fw(&["add", x])
 }
 
@@ -41,10 +61,16 @@ pub fn blacklist_del(x: &str) -> String {
     if !valid_target(x) {
         return format!("refused: '{}' is not a valid IP, CIDR or hostname", x);
     }
+    if let Some(e) = fw_missing() {
+        return e;
+    }
     fw(&["del", x])
 }
 
 pub fn whitelist_list() -> Vec<String> {
+    if fw_missing().is_some() {
+        return vec![];
+    }
     fw(&["whitelist", "list"])
         .lines()
         .map(|s| s.trim().to_string())
@@ -56,12 +82,18 @@ pub fn whitelist_add(x: &str) -> String {
     if !valid_target(x) {
         return format!("refused: '{}' is not a valid IP, CIDR or hostname", x);
     }
+    if let Some(e) = fw_missing() {
+        return e;
+    }
     fw(&["whitelist", "add", x])
 }
 
 pub fn whitelist_del(x: &str) -> String {
     if !valid_target(x) {
         return format!("refused: '{}' is not a valid IP, CIDR or hostname", x);
+    }
+    if let Some(e) = fw_missing() {
+        return e;
     }
     fw(&["whitelist", "del", x])
 }
@@ -128,8 +160,12 @@ pub fn unban(ip: &str) -> String {
     match valid_ip(ip) {
         None => format!("refused: '{}' is not a valid IP", ip),
         Some(ip) => {
-            run("fail2ban-client", &["set", "sshd", "unbanip", &ip]);
-            format!("unbanned {}", ip)
+            let (ok, out) = run_status("fail2ban-client", &["set", "sshd", "unbanip", &ip]);
+            if ok {
+                format!("unbanned {}", ip)
+            } else {
+                format!("unban failed: {}", out.lines().next().unwrap_or("").trim())
+            }
         }
     }
 }
