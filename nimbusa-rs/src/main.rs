@@ -82,6 +82,12 @@ fn gate_and_elevate() -> Option<i32> {
 }
 
 fn main() -> io::Result<()> {
+    // Die quietly on EPIPE like other Unix tools: Rust ignores SIGPIPE by
+    // default, turning `nimbusa doctor | head` into a panic backtrace.
+    #[cfg(unix)]
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
     if let Some(code) = gate_and_elevate() {
         std::process::exit(code);
     }
