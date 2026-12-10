@@ -45,7 +45,7 @@ AUDIT     audit.rs       SHA-256 tamper-evident chain
 
 ## Test coverage summary
 
-131 unit tests in the library crate cover risk scoring, anomaly detection,
+157 unit tests in the library crate cover risk scoring, anomaly detection,
 baseline (incl. attack-poisoning resistance), classification of every attack
 type, source/endpoint scoring, whitelist protection, rule TTLs, mitigation
 policy/escalation, the recovery state machine, incident persistence, the hash

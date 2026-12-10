@@ -10,7 +10,7 @@
 
 ![Rust](https://img.shields.io/badge/Built_with-Rust-CE422B?style=for-the-badge&logo=rust&logoColor=white)
 ![Platform](https://img.shields.io/badge/Platform-Linux_VPS-FCC624?style=for-the-badge&logo=linux&logoColor=black)
-![Tests](https://img.shields.io/badge/Tests-131_passing-2ea44f?style=for-the-badge&logo=github&logoColor=white)
+![Tests](https://img.shields.io/badge/Tests-157_passing-2ea44f?style=for-the-badge&logo=github&logoColor=white)
 ![Single Binary](https://img.shields.io/badge/Deploy-Single_Binary-blue?style=for-the-badge)
 ![License](https://img.shields.io/badge/Theme-Blockchain_%26_Cybersecurity-8A2BE2?style=for-the-badge)
 
@@ -208,6 +208,7 @@ systemctl status nimbusa-shield        # ♾️ the shield engine as a service
 │           ├── mitigate.rs   🛡️ isolated, TTL'd, reversible mitigation
 │           ├── recovery.rs   ♻️ recovery state machine
 │           ├── incident.rs   📁 incident records + metrics
+│           ├── inventory.rs  🔎 listening-socket service discovery
 │           ├── audit.rs      ⛓️ tamper-evident hash chain
 │           ├── simulate.rs   🧪 safe, local-only attack simulator
 │           └── engine.rs     ⚙️ background orchestrator
@@ -236,7 +237,7 @@ systemctl status nimbusa-shield        # ♾️ the shield engine as a service
 ## 🧪 Build & test
 
 ```bash
-cargo test --lib          # ✅ 131 unit tests — scoring, baseline, classification,
+cargo test --lib          # ✅ 157 unit tests — scoring, baseline, classification,
                           #    mitigation, recovery, audit chain, config & more
 cargo build --release     # 🦀 the nimbusa binary
 cargo clippy --lib        # 🧹 lint clean

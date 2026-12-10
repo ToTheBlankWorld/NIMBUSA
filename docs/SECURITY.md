@@ -15,8 +15,10 @@ production VPS.
 
 ## No shell injection surface
 
-- `sh()` runs only *fixed, literal* command strings and is never fed outside
-  data.
+- `sh()` runs fixed, literal command strings. The only interpolated values
+  are a strictly validated username (`valid_username`: lowercase letter, then
+  `[a-z0-9_-]`, ≤32 chars) and a validated domain for the cert check —
+  never raw outside input.
 - Everything carrying an IP, CIDR, domain, username or container name goes
   through `run()` / `run_status()`, which pass an explicit **argv** to `execve`
   — there is no shell, so no metacharacter surface.
@@ -37,6 +39,10 @@ production VPS.
 
 - All state files are written atomically (temp file + rename), so a crash
   mid-write never leaves a corrupt file.
+- A single-writer file lock (`/var/lib/nimbusa/engine.lock`, `flock`) ensures
+  only one shield engine — daemon, TUI, or CLI — ever writes the shared
+  baseline/incident/audit state; secondary engines observe only. Without it,
+  concurrent writers interleave audit sequence numbers and corrupt the chain.
 - Corrupt or absurd persisted state (baseline, rules) is rejected and rebuilt
   rather than trusted — a corrupt baseline would otherwise silently suppress
   detection.
