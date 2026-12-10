@@ -7,69 +7,185 @@
 <meta name="description" content="NIMBUSA is a single-binary Rust security control center with NIMBUSA SHIELD: autonomous DDoS detection, mitigation, recovery, and tamper-evident audit for Linux VPS and cloud hosts.">
 <style>
   :root{
-    --ink:#0e0a09; --ink2:#171210; --cream:#f2ddc0; --muted:#b8a58e; --line:#3a2f28;
-    --accent:#ff6e3c; --good:#4caf7d; --bad:#ff5c3c; --blue:#8fd3ff;
+    --ink:#0e0a09; --ink2:#171210; --ink3:#1e1713; --cream:#f2ddc0; --muted:#b8a58e;
+    --line:#382d25; --accent:#ff6e3c; --accent2:#ffb03c; --cyan:#57d7ff; --good:#4caf7d; --bad:#ff5c3c;
   }
   *{box-sizing:border-box}
   html{scroll-behavior:smooth}
-  body{margin:0;background:var(--ink);color:var(--cream);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;line-height:1.55}
-  a{color:var(--blue)}
-  .wrap{max-width:1080px;margin:0 auto;padding:0 24px}
-  header{border-bottom:1px solid var(--line);position:sticky;top:0;background:rgba(14,10,9,.92);backdrop-filter:blur(6px);z-index:10}
-  nav{display:flex;align-items:center;gap:20px;padding:14px 0}
-  nav .brand{font-weight:800;letter-spacing:.18em;font-size:1.05rem;color:var(--cream);text-decoration:none}
-  nav .links{margin-left:auto;display:flex;gap:18px;font-size:.92rem}
-  nav .links a{color:var(--muted);text-decoration:none}
+  body{margin:0;background:var(--ink);color:var(--cream);font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",sans-serif;line-height:1.55;overflow-x:hidden}
+  ::selection{background:var(--accent);color:#14090a}
+  a{color:var(--cyan)}
+  .wrap{max-width:1120px;margin:0 auto;padding:0 24px}
+  code{font-family:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace}
+
+  /* ---------- backdrop ---------- */
+  .bgfx{position:fixed;inset:0;z-index:-2;pointer-events:none;
+    background:
+      radial-gradient(900px 480px at 15% -5%, rgba(255,110,60,.14), transparent 60%),
+      radial-gradient(800px 460px at 85% 10%, rgba(87,215,255,.08), transparent 60%),
+      radial-gradient(1000px 700px at 50% 115%, rgba(255,176,60,.07), transparent 60%),
+      var(--ink);}
+  .gridlines{position:fixed;inset:0;z-index:-1;pointer-events:none;opacity:.5;
+    background-image:linear-gradient(rgba(242,221,192,.035) 1px,transparent 1px),linear-gradient(90deg,rgba(242,221,192,.035) 1px,transparent 1px);
+    background-size:56px 56px;
+    mask-image:radial-gradient(ellipse 90% 60% at 50% 0%,#000 30%,transparent 75%);
+    -webkit-mask-image:radial-gradient(ellipse 90% 60% at 50% 0%,#000 30%,transparent 75%);}
+
+  /* ---------- nav ---------- */
+  header{position:sticky;top:0;z-index:50;background:rgba(14,10,9,.78);backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+  nav{display:flex;align-items:center;gap:22px;padding:13px 0}
+  .brand{display:flex;align-items:center;gap:10px;font-weight:800;letter-spacing:.24em;color:var(--cream);text-decoration:none;font-size:1.02rem}
+  .brand .mark{width:14px;height:14px;background:linear-gradient(135deg,var(--accent),var(--accent2));border-radius:3px;box-shadow:0 0 14px rgba(255,110,60,.7)}
+  nav .links{margin-left:auto;display:flex;gap:20px;font-size:.92rem;flex-wrap:wrap}
+  nav .links a{color:var(--muted);text-decoration:none;transition:color .2s}
   nav .links a:hover{color:var(--cream)}
-  .hero{text-align:center;padding:64px 0 8px}
-  .hero h1{font-size:3.4rem;letter-spacing:.22em;margin:0 0 8px;font-weight:800}
-  .hero .tag{font-size:1.25rem;color:var(--muted);max-width:720px;margin:12px auto 24px}
-  .chips{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin:18px 0 28px}
-  .chip{border:1px solid var(--line);border-radius:999px;padding:4px 14px;font-size:.85rem;color:var(--muted);background:var(--ink2)}
+  nav .cta{border:1px solid var(--accent);color:var(--accent)!important;border-radius:999px;padding:5px 16px}
+  nav .cta:hover{background:var(--accent);color:#14090a!important}
+
+  /* ---------- hero ---------- */
+  .hero{text-align:center;padding:84px 0 10px;position:relative}
+  .eyebrow{display:inline-flex;gap:8px;align-items:center;border:1px solid var(--line);background:rgba(23,18,16,.7);border-radius:999px;padding:5px 16px;font-size:.78rem;letter-spacing:.16em;color:var(--muted);text-transform:uppercase}
+  .eyebrow i{width:7px;height:7px;border-radius:50%;background:var(--good);display:inline-block;animation:pulse 2s infinite}
+  @keyframes pulse{0%,100%{opacity:1;box-shadow:0 0 0 0 rgba(76,175,125,.5)}50%{opacity:.6;box-shadow:0 0 0 6px rgba(76,175,125,0)}}
+  .hero h1{font-size:clamp(3rem,9vw,5.4rem);letter-spacing:.2em;margin:22px 0 4px;font-weight:800;line-height:1.05;
+    background:linear-gradient(100deg,var(--cream) 30%,var(--accent2) 55%,var(--accent) 75%,var(--cream) 100%);
+    background-size:200% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:shine 7s linear infinite}
+  @keyframes shine{to{background-position:200% 0}}
+  .hero .tag{font-size:clamp(1.05rem,2.4vw,1.35rem);color:var(--muted);max-width:740px;margin:14px auto 26px}
+  .hero .tag b{color:var(--cream)}
+  .chips{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin:20px 0 30px}
+  .chip{border:1px solid var(--line);border-radius:999px;padding:5px 15px;font-size:.85rem;color:var(--muted);background:rgba(23,18,16,.75)}
   .chip b{color:var(--cream)}
-  .btn{display:inline-block;padding:12px 26px;border-radius:8px;text-decoration:none;font-weight:600;margin:4px}
-  .btn.primary{background:var(--accent);color:#14090a}
-  .btn.ghost{border:1px solid var(--line);color:var(--cream)}
-  .shot{border:1px solid var(--line);border-radius:12px;overflow:hidden;margin:36px 0 10px;box-shadow:0 24px 60px rgba(0,0,0,.5)}
+  .btn{display:inline-block;padding:13px 30px;border-radius:10px;text-decoration:none;font-weight:650;margin:4px;transition:transform .18s,box-shadow .18s,background .18s}
+  .btn.primary{background:linear-gradient(120deg,var(--accent),var(--accent2));color:#180b06;box-shadow:0 8px 28px rgba(255,110,60,.35)}
+  .btn.primary:hover{transform:translateY(-2px);box-shadow:0 14px 34px rgba(255,110,60,.5)}
+  .btn.ghost{border:1px solid var(--line);color:var(--cream);background:rgba(23,18,16,.6)}
+  .btn.ghost:hover{transform:translateY(-2px);border-color:var(--accent2)}
+
+  .shotwrap{position:relative;margin:46px auto 8px;max-width:1020px;perspective:1200px}
+  .shot{border:1px solid var(--line);border-radius:14px;overflow:hidden;box-shadow:0 30px 80px rgba(0,0,0,.6),0 0 0 1px rgba(255,110,60,.06),0 0 90px rgba(255,110,60,.12);transition:transform .35s ease}
   .shot img{width:100%;display:block}
-  .caption{text-align:center;color:var(--muted);font-size:.9rem;margin:8px 0 0}
-  section{padding:52px 0}
-  h2{font-size:1.7rem;margin:0 0 6px;letter-spacing:.04em}
-  .sub{color:var(--muted);margin:0 0 26px;max-width:760px}
-  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px}
-  .card{background:var(--ink2);border:1px solid var(--line);border-radius:12px;padding:20px}
-  .card h3{margin:0 0 8px;font-size:1.05rem}
+  .shotbar{display:flex;align-items:center;gap:7px;background:#1d1613;border-bottom:1px solid var(--line);padding:9px 14px}
+  .shotbar i{width:11px;height:11px;border-radius:50%;display:inline-block}
+  .shotbar .t{margin-left:8px;font-size:.8rem;color:var(--muted);font-family:ui-monospace,Consolas,monospace}
+  .float{position:absolute;background:rgba(23,18,16,.92);border:1px solid var(--line);border-radius:12px;padding:10px 16px;font-size:.82rem;box-shadow:0 14px 34px rgba(0,0,0,.55);backdrop-filter:blur(4px);animation:floaty 5s ease-in-out infinite;z-index:3}
+  .float .v{font-weight:800;font-size:1.05rem}
+  .float .k{color:var(--muted);font-size:.72rem;letter-spacing:.1em;text-transform:uppercase}
+  .f1{top:12%;left:-26px}.f2{top:38%;right:-30px;animation-delay:1.2s}.f3{bottom:10%;left:-18px;animation-delay:2.1s}
+  @keyframes floaty{0%,100%{transform:translateY(0)}50%{transform:translateY(-9px)}}
+  @media (max-width:900px){.float{display:none}}
+  .caption{text-align:center;color:var(--muted);font-size:.9rem;margin:10px 0 0}
+
+  /* ---------- marquee ---------- */
+  .marquee{overflow:hidden;border-top:1px solid var(--line);border-bottom:1px solid var(--line);margin:56px 0 0;padding:13px 0;mask-image:linear-gradient(90deg,transparent,#000 12%,#000 88%,transparent);-webkit-mask-image:linear-gradient(90deg,transparent,#000 12%,#000 88%,transparent)}
+  .marquee .track{display:flex;gap:0;width:max-content;animation:scroll 26s linear infinite;font-family:ui-monospace,Consolas,monospace;letter-spacing:.22em;color:var(--muted);font-size:.85rem}
+  .marquee span{padding:0 18px;white-space:nowrap}
+  .marquee b{color:var(--accent)}
+  @keyframes scroll{to{transform:translateX(-50%)}}
+
+  /* ---------- sections ---------- */
+  section{padding:72px 0 8px}
+  h2{font-size:clamp(1.5rem,3.4vw,2.1rem);margin:0 0 8px;letter-spacing:.02em}
+  h2 .accent{color:var(--accent)}
+  .sub{color:var(--muted);margin:0 0 28px;max-width:780px}
+  .reveal{opacity:0;transform:translateY(26px);transition:opacity .7s ease,transform .7s ease}
+  .reveal.in{opacity:1;transform:none}
+
+  .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;text-align:center;margin:6px 0 0}
+  .stat{border:1px solid var(--line);border-radius:14px;padding:22px 8px;background:linear-gradient(180deg,var(--ink3),var(--ink2))}
+  .stat .n{font-size:2rem;font-weight:800;background:linear-gradient(120deg,var(--accent2),var(--accent));-webkit-background-clip:text;background-clip:text;color:transparent}
+  .stat .l{color:var(--muted);font-size:.85rem;margin-top:2px}
+
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px}
+  .card{background:linear-gradient(180deg,var(--ink3),var(--ink2));border:1px solid var(--line);border-radius:14px;padding:22px;transition:transform .25s,border-color .25s,box-shadow .25s}
+  .card:hover{transform:translateY(-4px);border-color:rgba(255,110,60,.55);box-shadow:0 16px 36px rgba(0,0,0,.45),0 0 24px rgba(255,110,60,.08)}
+  .card h3{margin:12px 0 8px;font-size:1.06rem;display:flex;align-items:center;gap:10px}
   .card p{margin:0;color:var(--muted);font-size:.95rem}
-  .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;text-align:center;margin:28px 0 0}
-  .stat{border:1px solid var(--line);border-radius:12px;padding:18px 8px;background:var(--ink2)}
-  .stat .n{font-size:1.8rem;font-weight:800;color:var(--accent)}
-  .stat .l{color:var(--muted);font-size:.85rem}
-  table{border-collapse:collapse;width:100%;background:var(--ink2);border:1px solid var(--line);border-radius:12px;overflow:hidden}
-  th,td{padding:10px 14px;text-align:left;border-bottom:1px solid var(--line);font-size:.95rem}
-  th{color:#ffd9a0;background:#1d1613}
+  .card svg{flex:none}
+  .card code{color:var(--accent2)}
+
+  .pipeline{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:center;background:var(--ink2);border:1px solid var(--line);border-radius:14px;padding:18px 14px;margin-bottom:18px}
+  .pipeline .step{font-family:ui-monospace,Consolas,monospace;font-size:.82rem;letter-spacing:.08em;border:1px solid var(--line);border-radius:8px;padding:6px 12px;background:#120d0b;color:var(--cream)}
+  .pipeline .arr{color:var(--accent);font-weight:700}
+
+  /* demo */
+  .demo{background:linear-gradient(180deg,var(--ink3),var(--ink2));border:1px solid var(--line);border-radius:16px;padding:24px}
+  .demohead{display:flex;align-items:baseline;gap:16px;flex-wrap:wrap}
+  .demohead .score{font-size:2.6rem;font-weight:800;line-height:1}
+  .demohead .lab{color:var(--muted);font-size:.85rem;letter-spacing:.12em;text-transform:uppercase}
+  .demohead .state{margin-left:auto;font-family:ui-monospace,Consolas,monospace;font-size:.9rem;padding:6px 14px;border-radius:999px;border:1px solid var(--line)}
+  #demoCanvas{width:100%;height:190px;display:block;margin-top:16px}
+  .democap{color:var(--muted);font-size:.9rem;margin-top:8px}
+
+  /* levels */
+  .levels{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+  .level{border:1px solid var(--line);border-radius:14px;padding:18px;background:var(--ink2);position:relative;overflow:hidden}
+  .level:before{content:"";position:absolute;inset:0 0 auto 0;height:4px;background:linear-gradient(90deg,var(--cyan),var(--good),var(--accent2),var(--accent))}
+  .level:nth-child(2):before{background:var(--cyan)} .level:nth-child(3):before{background:#7dd87d}
+  .level:nth-child(4):before{background:var(--accent2)} .level:nth-child(5):before{background:var(--accent)}
+  .level:nth-child(6):before{background:var(--bad)}
+  .level .lv{font-weight:800;font-size:1.3rem}
+  .level p{margin:6px 0 0;color:var(--muted);font-size:.88rem}
+
+  /* signals table */
+  table{border-collapse:collapse;width:100%;background:var(--ink2);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+  th,td{padding:11px 16px;text-align:left;border-bottom:1px solid var(--line);font-size:.95rem;vertical-align:top}
+  th{color:#ffd9a0;background:#1d1613;font-size:.85rem;letter-spacing:.06em;text-transform:uppercase}
   tr:last-child td{border-bottom:none}
-  .w{font-weight:700;color:var(--accent);text-align:right}
-  pre{background:#120d0b;border:1px solid var(--line);border-radius:12px;padding:20px;overflow-x:auto;font-size:.92rem}
-  code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
+  tbody tr{transition:background .15s} tbody tr:hover{background:rgba(255,110,60,.06)}
+  .wbar{display:flex;align-items:center;gap:10px;justify-content:flex-end}
+  .wbar .track{width:110px;height:8px;border-radius:99px;background:#2b211b;overflow:hidden}
+  .wbar .fill{height:100%;border-radius:99px;background:linear-gradient(90deg,var(--accent2),var(--accent));transition:width 1s ease}
+  .w{font-weight:800;color:var(--accent)}
+
+  /* gallery */
+  .gal{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+  @media (max-width:800px){.gal{grid-template-columns:1fr}}
+  .gal figure{margin:0}
+  .gal img{width:100%;display:block;border:1px solid var(--line);border-radius:12px;cursor:zoom-in;transition:transform .3s,box-shadow .3s}
+  .gal img:hover{transform:translateY(-3px) scale(1.01);box-shadow:0 18px 40px rgba(0,0,0,.5)}
+  .gal figcaption{color:var(--muted);font-size:.88rem;margin-top:8px;text-align:center}
+  #lightbox{position:fixed;inset:0;background:rgba(8,5,4,.94);display:none;align-items:center;justify-content:center;z-index:100;padding:24px;cursor:zoom-out}
+  #lightbox.open{display:flex}
+  #lightbox img{max-width:96vw;max-height:92vh;border:1px solid var(--line);border-radius:10px;box-shadow:0 30px 90px rgba(0,0,0,.7)}
+
+  /* terminal / quickstart */
+  .term{background:#120d0b;border:1px solid var(--line);border-radius:14px;overflow:hidden}
+  .term .bar{display:flex;align-items:center;gap:7px;background:#1d1613;border-bottom:1px solid var(--line);padding:10px 14px}
+  .term .bar i{width:11px;height:11px;border-radius:50%}
+  .term .bar .t{margin-left:8px;color:var(--muted);font-size:.8rem;font-family:ui-monospace,monospace}
+  .copybtn{margin-left:auto;background:var(--ink2);color:var(--cream);border:1px solid var(--line);border-radius:8px;padding:5px 14px;font-size:.8rem;cursor:pointer;transition:border-color .2s}
+  .copybtn:hover{border-color:var(--accent)}
+  .term pre{margin:0;border:none;border-radius:0}
+  .term .cm{color:#8a7a68}
+
   .two{display:grid;grid-template-columns:1fr 1fr;gap:16px}
-  @media (max-width:760px){.two{grid-template-columns:1fr}.hero h1{font-size:2.4rem}}
-  .warn{border-color:#5a3a2a}
-  footer{border-top:1px solid var(--line);padding:34px 0 48px;color:var(--muted);font-size:.9rem;text-align:center}
-  .pipeline{font-family:ui-monospace,Consolas,monospace;background:var(--ink2);border:1px solid var(--line);border-radius:12px;padding:16px 20px;text-align:center;color:var(--cream);overflow-x:auto;white-space:nowrap}
+  @media (max-width:760px){.two{grid-template-columns:1fr}}
+  .warncard{border-color:#5a3a2a}
+
+  footer{border-top:1px solid var(--line);margin-top:80px;padding:40px 0 52px;color:var(--muted);font-size:.9rem;text-align:center}
+  footer .flogo{letter-spacing:.24em;font-weight:800;color:var(--cream);font-size:1.15rem}
+  :focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:4px}
+  @media (prefers-reduced-motion:reduce){
+    *,*:before,*:after{animation-duration:.001s!important;transition-duration:.001s!important}
+    html{scroll-behavior:auto}
+  }
 </style>
 </head>
 <body>
+<div class="bgfx"></div><div class="gridlines"></div>
 
 <header>
   <div class="wrap">
     <nav>
-      <a class="brand" href="#">NIMBUSA</a>
+      <a class="brand" href="#"><span class="mark"></span>NIMBUSA</a>
       <div class="links">
         <a href="#features">Features</a>
+        <a href="#demo">Live demo</a>
         <a href="#detection">Detection</a>
-        <a href="#screenshots">Screenshots</a>
+        <a href="#screens">Screenshots</a>
         <a href="#quickstart">Quick start</a>
-        <a href="https://github.com/ToTheBlankWorld/NIMBUSA">GitHub</a>
+        <a class="cta" href="https://github.com/ToTheBlankWorld/NIMBUSA">GitHub</a>
       </div>
     </nav>
   </div>
@@ -77,100 +193,142 @@
 
 <main class="wrap">
 
+  <!-- HERO -->
   <div class="hero">
+    <span class="eyebrow"><i></i> SIH1649 · Blockchain &amp; Cybersecurity</span>
     <h1>NIMBUSA</h1>
-    <p class="tag">Autonomous DDoS detection, mitigation, recovery, and tamper-evident audit — in a single Rust binary for Linux VPS and cloud hosts.</p>
+    <p class="tag">Autonomous DDoS <b>detection, mitigation, recovery</b> and a <b>tamper-evident audit chain</b> — in one Rust binary for Linux VPS and cloud hosts.</p>
     <div class="chips">
       <span class="chip"><b>Rust</b> single binary</span>
       <span class="chip"><b>Linux</b> VPS</span>
-      <span class="chip"><b>173</b> unit tests</span>
-      <span class="chip"><b>9</b> detection signals</span>
-      <span class="chip"><b>L0–L5</b> mitigation levels</span>
+      <span class="chip"><b>173</b> unit tests · CI green</span>
       <span class="chip"><b>IPv4 + IPv6</b></span>
+      <span class="chip"><b>0</b> external services required</span>
     </div>
-    <a class="btn primary" href="#quickstart">Quick start</a>
-    <a class="btn ghost" href="https://github.com/ToTheBlankWorld/NIMBUSA">View on GitHub</a>
-    <div class="shot"><img src="assets/03-active-incident.png" alt="NIMBUSA SHIELD active incident view: HTTP flood score 80/100 with per-signal evidence and mitigation timeline"></div>
-    <p class="caption">Active incident view — every point of the score is explained by a live measurement.</p>
+    <a class="btn primary" href="#quickstart">Get started</a>
+    <a class="btn ghost" href="#demo">Watch it react ↓</a>
+    <div class="shotwrap" id="heroShot">
+      <div class="float f1"><div class="k">DDoS score</div><div class="v" style="color:var(--bad)">85/100</div></div>
+      <div class="float f2"><div class="k">Mitigation</div><div class="v" style="color:var(--accent2)">L5 · TTL 300s</div></div>
+      <div class="float f3"><div class="k">Audit chain</div><div class="v" style="color:var(--good)">VERIFIED</div></div>
+      <div class="shot">
+        <div class="shotbar"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i><span class="t">nimbusa — SHIELD · active incident</span></div>
+        <img src="assets/03-active-incident.png" alt="NIMBUSA SHIELD active incident screen: HTTP flood, score 85/100, per-signal evidence, mitigation timeline">
+      </div>
+    </div>
+    <p class="caption">Every point of the score is explained by a live measurement — never a black-box verdict.</p>
   </div>
 
+  <div class="marquee" aria-hidden="true"><div class="track" id="marquee"></div></div>
+
+  <!-- DEMO -->
+  <section id="demo">
+    <h2>Watch it <span class="accent">react</span></h2>
+    <p class="sub">A replay of the real detector’s behaviour under a synthetic flood: score ramps through the bands, mitigation engages, then earned recovery rolls everything back. (Illustrative animation of the actual scoring bands.)</p>
+    <div class="demo reveal">
+      <div class="demohead">
+        <div><div class="lab">DDoS risk score</div><div class="score" id="demoScore" style="color:var(--good)">0<span style="font-size:1.2rem;color:var(--muted)">/100</span></div></div>
+        <div><div class="lab">Threat</div><div id="demoThreat" style="font-size:1.4rem;font-weight:700">NORMAL</div></div>
+        <div><div class="lab">Posture</div><div id="demoPosture" class="state">PROTECTED</div></div>
+        <button class="copybtn" id="demoBtn" type="button">↻ Replay attack</button>
+      </div>
+      <canvas id="demoCanvas" width="1040" height="190" aria-label="Animated chart of risk score rising during an attack and recovering afterwards"></canvas>
+      <p class="democap" id="demoCaption">Idle: traffic within the learned baseline.</p>
+    </div>
+  </section>
+
+  <!-- FEATURES -->
   <section id="features">
-    <h2>Why NIMBUSA</h2>
-    <p class="sub">Built for SIH1649 (DDoS Protection System for Cloud, Ministry of Defence / SAG DRDO, Blockchain &amp; Cybersecurity theme) — and for real VPS operations.</p>
-    <div class="pipeline">OBSERVE → COLLECT → NORMALIZE → BASELINE → DETECT → CLASSIFY → SCORE → EXPLAIN → MITIGATE → VERIFY → RECOVER → AUDIT</div>
-    <div class="grid" style="margin-top:16px">
-      <div class="card"><h3>No magic thresholds</h3><p>The risk score is a weighted sum of nine independent signals, each carrying its measurement. <code>nimbusa ddos why</code> explains any verdict — no “AI detected DDoS” hand-waving.</p></div>
-      <div class="card"><h3>False-positive aware</h3><p>A viral flash crowd is classified as a <b>traffic surge</b> and never auto-blocked. Availability comes first.</p></div>
-      <div class="card"><h3>Attack-aware baseline</h3><p>The EWMA baseline freezes at score ≥ 50, so a sustained flood can never teach the system that a flood is normal.</p></div>
-      <div class="card"><h3>Reversible by design</h3><p>Automatic rules live in isolated <code>NIMBUSA-DDOS</code> chains with kernel TTLs. Permanent blacklist, whitelist, fail2ban, and Docker rules are untouchable.</p></div>
-      <div class="card"><h3>Earned recovery</h3><p>Rollback requires cooldown <i>and</i> healthy samples <i>and</i> a falling score — re-escalating automatically if the attack returns.</p></div>
-      <div class="card"><h3>Tamper-evident audit</h3><p>Every detection, mitigation, cooldown, rollback, and recovery is SHA-256 hash-chained. <code>nimbusa audit verify</code> names the first broken record.</p></div>
+    <h2>Why <span class="accent">NIMBUSA</span></h2>
+    <p class="sub">One binary turns a bare VPS into a security operations center — and unlike threshold scripts, it can explain itself.</p>
+    <div class="pipeline" aria-label="Processing pipeline">
+      <span class="step">OBSERVE</span><span class="arr">→</span><span class="step">COLLECT</span><span class="arr">→</span><span class="step">NORMALIZE</span><span class="arr">→</span><span class="step">BASELINE</span><span class="arr">→</span><span class="step">DETECT</span><span class="arr">→</span><span class="step">CLASSIFY</span><span class="arr">→</span><span class="step">SCORE</span><span class="arr">→</span><span class="step">EXPLAIN</span><span class="arr">→</span><span class="step">MITIGATE</span><span class="arr">→</span><span class="step">VERIFY</span><span class="arr">→</span><span class="step">RECOVER</span><span class="arr">→</span><span class="step">AUDIT</span>
     </div>
-    <div class="stats">
-      <div class="stat"><div class="n">9</div><div class="l">detection signals</div></div>
-      <div class="stat"><div class="n">L0–L5</div><div class="l">mitigation levels</div></div>
-      <div class="stat"><div class="n">173</div><div class="l">unit tests</div></div>
-      <div class="stat"><div class="n">1</div><div class="l">static binary</div></div>
-      <div class="stat"><div class="n">0</div><div class="l">external services required</div></div>
+    <div class="grid">
+      <div class="card reveal"><h3><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ff6e3c" stroke-width="2"><path d="M3 12h4l2.5-6 4 12L16 12h5"/></svg>No magic thresholds</h3><p>Nine independent signals (traffic, request-rate, source/endpoint concentration, behaviour similarity, connections, errors, temporal, health) sum to one explainable score with measurements attached.</p></div>
+      <div class="card reveal"><h3><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#57d7ff" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>False-positive aware</h3><p>A viral flash crowd — diverse, spread out, app healthy — is labelled <b>traffic surge</b>, never auto-blocked. Blocking your own launch day <i>is</i> the outage.</p></div>
+      <div class="card reveal"><h3><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ffb03c" stroke-width="2"><path d="M12 3v18M5 8l7-5 7 5M5 16l7 5 7-5"/></svg>Attack-aware baseline</h3><p>The EWMA baseline freezes at score ≥ 50, so a ten-minute flood can never teach the system that a flood is normal.</p></div>
+      <div class="card reveal"><h3><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ff6e3c" stroke-width="2"><path d="M12 3l7 3v5c0 5-3.5 8.5-7 10-3.5-1.5-7-5-7-10V6z"/><path d="M9 12l2 2 4-4"/></svg>Reversible by design</h3><p>Automatic rules live in isolated <code>NIMBUSA-DDOS</code> chains with kernel TTLs — IPv6 mirrored. Permanent blacklist, whitelist, fail2ban and Docker rules stay untouchable.</p></div>
+      <div class="card reveal"><h3><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#57d7ff" stroke-width="2"><path d="M4 12a8 8 0 1 1 2.3 5.6M4 18v-5h5"/></svg>Earned recovery</h3><p>Rollback needs cooldown <i>and</i> consecutive healthy samples <i>and</i> a falling score — and re-escalates instantly if the attack returns.</p></div>
+      <div class="card reveal"><h3><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ffb03c" stroke-width="2"><path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1.5 1.5M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1.5-1.5"/></svg>Tamper-evident audit</h3><p>Every security event is SHA-256 hash-chained. <code>nimbusa audit verify</code> detects any edit, deletion, or reorder — and names the first broken record.</p></div>
+    </div>
+    <div class="stats reveal">
+      <div class="stat"><div class="n" data-count="9">0</div><div class="l">detection signals</div></div>
+      <div class="stat"><div class="n" data-count="173">0</div><div class="l">unit tests</div></div>
+      <div class="stat"><div class="n" data-count="800">0</div><div class="l">+ lines of detection logic</div></div>
+      <div class="stat"><div class="n" data-count="2">0</div><div class="l">IP families covered</div></div>
+      <div class="stat"><div class="n" data-count="1">0</div><div class="l">binary to deploy</div></div>
     </div>
   </section>
 
+  <!-- DETECTION -->
   <section id="detection">
-    <h2>Detection signals</h2>
-    <p class="sub">Each signal contributes bounded points with ratio and z-score evidence against an attack-aware baseline. Bands: 0–29 Normal · 30–49 Elevated · 50–69 Suspicious · 70–84 Attack · 85–100 Critical.</p>
+    <h2>Detection <span class="accent">signals</span></h2>
+    <p class="sub">Bands: 0–29 Normal · 30–49 Elevated · 50–69 Suspicious · 70–84 Attack · 85–100 Critical. Every fired signal prints its measurement — try <code>nimbusa ddos why</code>.</p>
+    <div class="reveal">
     <table>
-      <tr><th>Signal</th><th>Weight</th><th>Question it answers</th></tr>
-      <tr><td>Traffic anomaly</td><td class="w">20</td><td>Is the pipe (edge or internal Docker bridge) carrying far more than normal?</td></tr>
-      <tr><td>Request-rate anomaly</td><td class="w">20</td><td>Is the application being asked for far more?</td></tr>
-      <tr><td>Source concentration</td><td class="w">15</td><td>Is one address or network responsible?</td></tr>
-      <tr><td>Endpoint concentration</td><td class="w">10</td><td>Is one resource absorbing everything?</td></tr>
-      <tr><td>Behaviour similarity</td><td class="w">10</td><td>Do many sources act like one coordinated script?</td></tr>
-      <tr><td>Connection anomaly</td><td class="w">10</td><td>Are sockets created abnormally fast or left half-open?</td></tr>
-      <tr><td>Error-rate anomaly</td><td class="w">5</td><td>Is the application starting to fail?</td></tr>
-      <tr><td>Temporal anomaly</td><td class="w">5</td><td>Is this abnormal for this hour of day?</td></tr>
-      <tr><td>Application health</td><td class="w">5</td><td>Are the protected services actually hurting?</td></tr>
+      <thead><tr><th>Signal</th><th style="text-align:right">Weight</th><th>Question it answers</th></tr></thead>
+      <tbody id="sigTable"></tbody>
     </table>
-    <p class="sub" style="margin-top:14px">Classifications: HTTP flood · distributed HTTP flood · endpoint exhaustion · connection/SYN exhaustion · burst · slow-request anomaly · volumetric anomaly · internal container-origin anomaly · traffic surge (legitimate).</p>
-    <p class="sub">Mitigation escalates cumulatively from rate limiting (L1) through TTL’d source/network filtering (L3–L4, IPv4 + IPv6) to a SYN-rate ceiling (L5) — and rolls back only after cooldown plus verified health.</p>
-  </section>
+    </div>
+    <p class="sub" style="margin-top:16px">Classifies: HTTP flood · distributed HTTP flood · endpoint exhaustion · connection/SYN exhaustion · burst · slow-request · volumetric · internal container-origin anomaly · traffic surge.</p>
 
-  <section id="screenshots">
-    <h2>Screenshots</h2>
-    <p class="sub">Captured from the real TUI and CLI (local simulator traffic only — no real attacks).</p>
-    <div class="two">
-      <div><div class="shot" style="margin-top:0"><img src="assets/02-shield-dashboard.png" alt="SHIELD dashboard: score, live graphs, top sources, mitigation and health panels"></div><p class="caption">SHIELD dashboard</p></div>
-      <div><div class="shot" style="margin-top:0"><img src="assets/05-cli.png" alt="CLI: ddos status, explainable why output, and audit verification"></div><p class="caption">CLI: status, explainability, audit</p></div>
+    <h2 style="margin-top:44px">Mitigation <span class="accent">levels</span></h2>
+    <p class="sub">Cumulative, health-aware escalation — and every rule expires by kernel TTL even if the process dies.</p>
+    <div class="levels reveal">
+      <div class="level"><div class="lv">L0</div><p><b>Observe</b><br>Detect &amp; explain only</p></div>
+      <div class="level"><div class="lv">L1</div><p><b>Rate limit</b><br>Adaptive per-source hashlimit</p></div>
+      <div class="level"><div class="lv">L2</div><p><b>Score sources</b><br>Rank worst offenders by evidence</p></div>
+      <div class="level"><div class="lv">L3</div><p><b>Filter</b><br>TTL’d blocks for worst sources</p></div>
+      <div class="level"><div class="lv">L4</div><p><b>Aggressive</b><br>Conn limits + network blocks</p></div>
+      <div class="level"><div class="lv">L5</div><p><b>Emergency</b><br>SYN ceiling, full posture</p></div>
     </div>
   </section>
 
+  <!-- SCREENSHOTS -->
+  <section id="screens">
+    <h2>Real <span class="accent">screenshots</span></h2>
+    <p class="sub">Captured from the actual TUI and CLI in WSL (local simulator traffic only — no real attacks, no mocks). Click any shot to enlarge.</p>
+    <div class="gal reveal">
+      <figure><img src="assets/03-active-incident.png" alt="Active incident screen with per-signal evidence" data-full="assets/03-active-incident.png"><figcaption>Active incident — why it was detected, in measurements</figcaption></figure>
+      <figure><img src="assets/02-shield-dashboard.png" alt="SHIELD dashboard with score, graphs, top sources, mitigation and audit health" data-full="assets/02-shield-dashboard.png"><figcaption>SHIELD dashboard — score, live graphs, mitigation readiness, audit status</figcaption></figure>
+      <figure><img src="assets/06-traffic.png" alt="Traffic tab: live per-interface rates from /proc, plus vnstat history" data-full="assets/06-traffic.png"><figcaption>Traffic — native /proc rates (no vnstat needed) + history</figcaption></figure>
+      <figure><img src="assets/05-cli.png" alt="CLI: ddos status, explainable why output, and audit verification" data-full="assets/05-cli.png"><figcaption>CLI — scriptable everything, JSON where machines want it</figcaption></figure>
+    </div>
+  </section>
+
+  <!-- QUICK START -->
   <section id="quickstart">
-    <h2>Quick start</h2>
-    <p class="sub">Runs as root on a Linux VPS (it programs ipset/iptables). Without privilege it still detects and explains — observe-only — and says so.</p>
-    <pre><code>git clone https://github.com/ToTheBlankWorld/NIMBUSA.git
-cd NIMBUSA
-sudo bash scripts/install.sh     # build · install · arm the shield
-nimbusa doctor                   # environment self-check
-nimbusa                          # TUI control center
+    <h2>Quick <span class="accent">start</span></h2>
+    <p class="sub">Root on a Linux VPS (it programs ipset/iptables). Unprivileged? It still detects and explains — observe-only — and tells you exactly that.</p>
+    <div class="term reveal">
+      <div class="bar"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i><span class="t">install — one command</span><button class="copybtn" id="copyBtn" type="button">Copy</button></div>
+      <pre><code id="installCode"><span class="cm"># build · install · arm the shield</span>
+sudo bash scripts/install.sh
+nimbusa doctor                  <span class="cm"># environment self-check</span>
+nimbusa                         <span class="cm"># TUI control center</span>
 
-# always-on headless engine:
-# sudo WITH_SERVICE=1 bash scripts/install.sh
-systemctl status nimbusa-shield
+<span class="cm"># always-on headless engine:</span>
+<span class="cm"># sudo WITH_SERVICE=1 bash scripts/install.sh</span>
 
-# safe local demo (synthetic telemetry only, never leaves the box):
+<span class="cm"># safe local demo — synthetic telemetry, never leaves the box:</span>
 nimbusa ddos simulate distributed --confirm-local-test
 nimbusa ddos why
 nimbusa audit verify</code></pre>
+    </div>
     <div class="grid" style="margin-top:16px">
-      <div class="card"><h3>Observe</h3><p>Webhook alerts (Telegram/Discord/Slack presets), Prometheus metrics on loopback, a read-only web dashboard, fleet incident ingest, and HTML/evidence-bundle exports.</p></div>
-      <div class="card"><h3>Recover &amp; audit</h3><p><code>nimbusa backup</code> / <code>restore</code> with SHA-256 manifests, live config reload, and a hash-chained audit ledger with optional external anchoring.</p></div>
+      <div class="card reveal"><h3>Operate</h3><p>Live config reload, <code>/run/nimbusa/status.json</code> for supervisors, Prometheus metrics on loopback, and a read-only web dashboard (<code>nimbusa web serve</code>).</p></div>
+      <div class="card reveal"><h3>Alert</h3><p>Webhook alerts with Telegram/Discord/Slack presets (<code>nimbusa alerts preset …</code>), cert-expiry warnings, and fleet incident push with HMAC signatures.</p></div>
+      <div class="card reveal"><h3>Report &amp; recover</h3><p>HTML incident reports, evidence bundles with SHA-256 manifests, and verified backup/restore of config + state + audit chain.</p></div>
     </div>
   </section>
 
+  <!-- SECURITY -->
   <section>
-    <h2>Security &amp; honest boundary</h2>
+    <h2>Security <span class="accent">model</span></h2>
     <div class="two">
-      <div class="card"><h3>Built to be safe to run as root</h3><p>No shell-injection surface (argv exec + strict validation), isolated mitigation state, single-writer locking, owner-only state files, in-tree SHA-256 (no crypto dependency), and CI-enforced clippy, shellcheck, and <code>cargo audit</code>.</p></div>
-      <div class="card warn"><h3>The honest boundary</h3><p>NIMBUSA protects the host, application, proxy, services, and internal traffic. It cannot absorb a flood that saturates the upstream link — for that you need provider scrubbing, which the built-in <code>[upstream]</code> escalation hook is designed to trigger.</p></div>
+      <div class="card reveal"><h3>Safe to run as root</h3><p style="color:var(--muted)">No shell-injection surface (argv exec + strict validation), isolated mitigation state that can never damage permanent firewall rules, single-writer locking so concurrent engines can’t corrupt the audit chain, owner-only state files, in-tree SHA-256/HMAC (no crypto dependency), and CI-enforced clippy, shellcheck, and <code>cargo audit</code>.</p></div>
+      <div class="card warncard reveal"><h3>The honest boundary</h3><p style="color:var(--muted)">NIMBUSA protects the host, application, proxy, services, and internal traffic. It cannot absorb a flood that saturates the upstream link — no single VPS can. For that, provider scrubbing must take over, which is exactly what the audited <code>[upstream]</code> escalation hook triggers.</p></div>
     </div>
   </section>
 
@@ -178,10 +336,169 @@ nimbusa audit verify</code></pre>
 
 <footer>
   <div class="wrap">
-    <p><b>NIMBUSA</b> — observe · learn · detect · explain · mitigate · recover · audit</p>
-    <p>Built for SIH1649 · Blockchain &amp; Cybersecurity · <a href="https://github.com/ToTheBlankWorld/NIMBUSA">github.com/ToTheBlankWorld/NIMBUSA</a></p>
+    <div class="flogo">NIMBUSA</div>
+    <p style="margin:10px 0 4px">observe · learn · detect · explain · mitigate · recover · audit</p>
+    <p>Built for SIH1649 · Blockchain &amp; Cybersecurity<br>
+    <a href="https://github.com/ToTheBlankWorld/NIMBUSA">github.com/ToTheBlankWorld/NIMBUSA</a> · <a href="https://github.com/ToTheBlankWorld/NIMBUSA/blob/main/docs/ARCHITECTURE.md">Architecture</a> · <a href="https://github.com/ToTheBlankWorld/NIMBUSA/blob/main/docs/SECURITY.md">Security</a> · <a href="https://github.com/ToTheBlankWorld/NIMBUSA/blob/main/docs/LIMITATIONS.md">Limitations</a></p>
   </div>
 </footer>
 
+<div id="lightbox" role="dialog" aria-label="Screenshot enlarged"><img id="lightboxImg" alt="Enlarged screenshot"></div>
+
+<script>
+(function(){
+  "use strict";
+  /* marquee content (duplicated for seamless loop) */
+  var words = ["DETECT","EXPLAIN","MITIGATE","RECOVER","AUDIT","9 SIGNALS","L0–L5 ESCALATION","IPV4 + IPV6","TAMPER-EVIDENT","SINGLE BINARY"];
+  var html = words.map(function(w,i){ return "<span>"+(i%2?"<b>•</b> ":"")+w+"</span>"; }).join("");
+  document.getElementById("marquee").innerHTML = html + html;
+
+  /* signals table */
+  var signals = [
+    ["Traffic anomaly",20,"Is the pipe (edge or internal bridge) carrying far more than normal?"],
+    ["Request-rate anomaly",20,"Is the application being asked for far more?"],
+    ["Source concentration",15,"Is one address or network responsible?"],
+    ["Endpoint concentration",10,"Is one resource absorbing everything?"],
+    ["Behaviour similarity",10,"Do many sources act like one coordinated script?"],
+    ["Connection anomaly",10,"Are sockets created abnormally fast or left half-open?"],
+    ["Error-rate anomaly",5,"Is the application starting to fail?"],
+    ["Temporal anomaly",5,"Is this abnormal for this hour of day?"],
+    ["Application health",5,"Are the protected services actually hurting?"]
+  ];
+  document.getElementById("sigTable").innerHTML = signals.map(function(s){
+    return "<tr><td>"+s[0]+"</td><td><div class=\"wbar\"><span class=\"track\"><span class=\"fill\" style=\"width:"+(s[1]*5)+"%\" data-w=\""+(s[1]*5)+"\"></span></span><span class=\"w\">"+s[1]+"</span></div></td><td style=\"color:var(--muted)\">"+s[2]+"</td></tr>";
+  }).join("");
+  document.querySelectorAll(".wbar .fill").forEach(function(f){
+    var w = f.getAttribute("data-w"); f.style.width = "0%";
+    requestAnimationFrame(function(){ setTimeout(function(){ f.style.width = w + "%"; }, 150); });
+  });
+
+  /* reveal on scroll */
+  var io = new IntersectionObserver(function(es){
+    es.forEach(function(e){ if(e.isIntersecting){ e.target.classList.add("in"); io.unobserve(e.target); } });
+  },{threshold:.12});
+  document.querySelectorAll(".reveal").forEach(function(el){ io.observe(el); });
+
+  /* count-up stats */
+  var cio = new IntersectionObserver(function(es){
+    es.forEach(function(e){
+      if(!e.isIntersecting) return; cio.unobserve(e.target);
+      var target = parseInt(e.target.getAttribute("data-count"),10), t0 = null;
+      function step(ts){ if(!t0)t0=ts; var p=Math.min((ts-t0)/1100,1); e.target.textContent = Math.round(target*(1-Math.pow(1-p,3))) + (target>=800?"+":""); if(p<1) requestAnimationFrame(step); }
+      requestAnimationFrame(step);
+    });
+  },{threshold:.5});
+  document.querySelectorAll("[data-count]").forEach(function(el){ cio.observe(el); });
+
+  /* hero tilt */
+  var shotwrap = document.getElementById("heroShot");
+  if (shotwrap && window.matchMedia("(pointer:fine)").matches) {
+    var shot = shotwrap.querySelector(".shot");
+    shotwrap.addEventListener("mousemove", function(ev){
+      var r = shotwrap.getBoundingClientRect();
+      var dx = (ev.clientX - r.left)/r.width - .5, dy = (ev.clientY - r.top)/r.height - .5;
+      shot.style.transform = "rotateY("+(dx*4)+"deg) rotateX("+(-dy*3)+"deg)";
+    });
+    shotwrap.addEventListener("mouseleave", function(){ shot.style.transform = ""; });
+  }
+
+  /* lightbox */
+  var lb = document.getElementById("lightbox"), lbImg = document.getElementById("lightboxImg");
+  document.querySelectorAll(".gal img").forEach(function(img){
+    img.addEventListener("click", function(){ lbImg.src = img.getAttribute("data-full") || img.src; lb.classList.add("open"); });
+  });
+  lb.addEventListener("click", function(){ lb.classList.remove("open"); });
+  document.addEventListener("keydown", function(e){ if(e.key === "Escape") lb.classList.remove("open"); });
+
+  /* copy install block */
+  document.getElementById("copyBtn").addEventListener("click", function(){
+    var btn = this;
+    var text = document.getElementById("installCode").innerText;
+    function done(){ btn.textContent = "Copied ✓"; setTimeout(function(){ btn.textContent = "Copy"; }, 1800); }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, function(){ btn.textContent = "Select & copy"; });
+    } else { btn.textContent = "Select & copy"; }
+  });
+
+  /* animated demo chart */
+  var canvas = document.getElementById("demoCanvas"), ctx = canvas.getContext("2d");
+  var scoreEl = document.getElementById("demoScore"), threatEl = document.getElementById("demoThreat"),
+      postEl = document.getElementById("demoPosture"), capEl = document.getElementById("demoCaption");
+  var reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  function band(s){ return s>=85?["CRITICAL","#ff5c3c"]:s>=70?["ATTACK","#ff6e3c"]:s>=50?["SUSPICIOUS","#ffb03c"]:s>=30?["ELEVATED","#ffd76e"]:["NORMAL","#4caf7d"]; }
+  function draw(values, upto, label){
+    var W = canvas.width, H = canvas.height, pad = 34;
+    ctx.clearRect(0,0,W,H);
+    /* band backgrounds */
+    var bands = [[85,"#ff5c3c",.10],[70,"#ff6e3c",.13],[50,"#ffb03c",.12],[30,"#ffd76e",.08]];
+    bands.forEach(function(b){
+      var y = H - pad - (b[0]/100)*(H-pad*1.6);
+      ctx.fillStyle = b[0]>=85 ? "rgba(255,92,60,.07)" : "rgba(255,255,255,.015)";
+      ctx.fillRect(pad, y - ((b===bands[0]?92:bands[bands.indexOf(b)-1]?bands[bands.indexOf(b)-1][0]-b[0]:b[0])/100)*(H-pad*1.6), W-pad*1.4, ((b===bands[0]?92:bands[bands.indexOf(b)-1]?bands[bands.indexOf(b)-1][0]-b[0]:b[0])/100)*(H-pad*1.6));
+    });
+    ctx.strokeStyle = "rgba(242,221,192,.16)"; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(pad, H-pad); ctx.lineTo(W-pad*.4, H-pad); ctx.stroke();
+    ctx.fillStyle = "rgba(184,165,142,.9)"; ctx.font = "11px ui-monospace,monospace";
+    [0,50,85,100].forEach(function(v){ var y = H-pad-(v/100)*(H-pad*1.6); ctx.fillText(String(v), 4, y+4); });
+    var n = values.length, bw = (W-pad*1.4)/n;
+    for (var i=0;i<upto && i<n;i++){
+      var v = values[i], h = (v/100)*(H-pad*1.6);
+      var col = band(v)[1];
+      ctx.fillStyle = col;
+      ctx.globalAlpha = .92;
+      ctx.fillRect(pad+i*bw+1, H-pad-h, Math.max(bw-2,2), h);
+      ctx.globalAlpha = 1;
+    }
+    if (label){ ctx.fillStyle = "rgba(242,221,192,.85)"; ctx.font = "12px ui-monospace,monospace"; ctx.fillText(label, Math.min(W-190, pad+upto*bw+8), 22); }
+  }
+  /* scripted timeline: idle -> ramp -> critical -> mitigation holds -> recovery */
+  var script = [];
+  (function(){
+    var v;
+    for (v=0; v<8; v++) script.push(4+Math.random()*3);
+    var ramp = [18,32,47,63,78,88,94,97,99,100];
+    ramp.forEach(function(x){ script.push(x); });
+    for (v=0; v<10; v++) script.push(96+Math.random()*4);
+    var down = [82,64,45,28,16,9,5,3,2,2];
+    down.forEach(function(x){ script.push(x); });
+    for (v=0; v<6; v++) script.push(1+Math.random()*2);
+  })();
+  var captions = [
+    [0,"Idle: traffic within the learned baseline."],
+    [8,"Flood begins — traffic and request-rate signals climb."],
+    [13,"Score crosses ATTACK: incident opened, signals explained."],
+    [18,"L5 emergency mitigation: rate limits + TTL’d filtering. App stays up."],
+    [28,"Attack subsides — cooldown + healthy samples gate the rollback."],
+    [38,"Recovered: rules released, incident closed and audited."]
+  ];
+  function captionFor(i){ var c = captions[0][1]; captions.forEach(function(x){ if(i>=x[0]) c=x[1]; }); return c; }
+  var demoTimer = null;
+  function playDemo(){
+    if (demoTimer) { clearInterval(demoTimer); demoTimer = null; }
+    var i = 0;
+    function frame(){
+      if (i > script.length) { draw(script, script.length, ""); if(demoTimer) clearInterval(demoTimer); demoTimer=null; return; }
+      var v = Math.round(script[Math.min(i, script.length-1)] || 0);
+      var b = band(v);
+      draw(script, i, i>=13 && i<28 ? "HTTP FLOOD "+v+"/100" : "");
+      scoreEl.innerHTML = v + '<span style="font-size:1.2rem;color:var(--muted)">/100</span>';
+      scoreEl.style.color = b[1];
+      threatEl.textContent = b[0]; threatEl.style.color = b[1];
+      postEl.textContent = v>=70 ? "UNDER ATTACK" : v>=30 && i>=18 ? "RECOVERING" : "PROTECTED";
+      postEl.style.color = v>=70 ? "var(--bad)" : v>=30 ? "var(--accent2)" : "var(--good)";
+      capEl.textContent = captionFor(i);
+      i += 2;
+    }
+    if (reduced) { draw(script, script.length, ""); var fv = Math.round(script[script.length-1]); scoreEl.innerHTML = fv+'<span style="font-size:1.2rem;color:var(--muted)">/100</span>'; capEl.textContent = captionFor(999); return; }
+    frame();
+    demoTimer = setInterval(frame, 140);
+  }
+  document.getElementById("demoBtn").addEventListener("click", playDemo);
+  var dio = new IntersectionObserver(function(es){
+    if (es[0].isIntersecting) { playDemo(); dio.disconnect(); }
+  },{threshold:.35});
+  dio.observe(document.querySelector(".demo"));
+})();
+</script>
 </body>
 </html>
