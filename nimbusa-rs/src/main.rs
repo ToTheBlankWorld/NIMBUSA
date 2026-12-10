@@ -954,7 +954,7 @@ fn users_action(app: &mut App, code: KeyCode) {
 
 // ------------------------------------------------------------------ UI
 fn ui(f: &mut Frame, app: &mut App) {
-    let area = f.size();
+    let area = f.area();
     if !app.ready {
         splash(f, area, app);
         return;
@@ -1306,12 +1306,11 @@ fn modals(f: &mut Frame, app: &App, area: Rect) {
                             .bg(CREAM)
                             .add_modifier(Modifier::BOLD),
                     ))
-                    .title(
-                        block::Title::from(Span::styled(
+                    .title_bottom(
+                        Line::from(Span::styled(
                             " any key to close ",
                             Style::default().fg(Color::Gray),
                         ))
-                        .position(block::Position::Bottom)
                         .alignment(Alignment::Right),
                     )
                     .border_style(Style::default().fg(CREAM)),
@@ -1341,7 +1340,7 @@ fn gauge(f: &mut Frame, area: Rect, label: &str, ratio: f64, text: String) {
         Color::Red
     };
     let g = LineGauge::default()
-        .gauge_style(Style::default().fg(col).bg(Color::DarkGray))
+        .filled_style(Style::default().fg(col).bg(Color::DarkGray))
         .ratio(ratio.clamp(0.0, 1.0))
         .label(text);
     f.render_widget(g, cols[1]);
@@ -1477,7 +1476,7 @@ fn table_widget<'a>(
                 .title(title)
                 .border_style(Style::default().fg(CREAM)),
         )
-        .highlight_style(Style::default().fg(INK).bg(CREAM))
+        .row_highlight_style(Style::default().fg(INK).bg(CREAM))
         .highlight_symbol("» ");
     (t, st)
 }
@@ -1957,7 +1956,7 @@ fn sec_tab(f: &mut Frame, area: Rect, app: &mut App) {
             .title(format!(" {} ({}) ", SUBS[app.sub], data.len()))
             .border_style(Style::default().fg(CREAM)),
     )
-    .highlight_style(Style::default().fg(INK).bg(CREAM))
+    .row_highlight_style(Style::default().fg(INK).bg(CREAM))
     .highlight_symbol("» ");
     f.render_stateful_widget(t, rows[3], &mut ts);
 }
@@ -2021,7 +2020,7 @@ fn ssh_tab(f: &mut Frame, area: Rect, app: &mut App) {
             ))
             .border_style(Style::default().fg(CREAM)),
     )
-    .highlight_style(Style::default().fg(INK).bg(CREAM))
+    .row_highlight_style(Style::default().fg(INK).bg(CREAM))
     .highlight_symbol("» ");
     f.render_stateful_widget(t, rows[1], &mut ts);
 }
@@ -2078,7 +2077,7 @@ fn users_tab(f: &mut Frame, area: Rect, app: &mut App) {
             ))
             .border_style(Style::default().fg(CREAM)),
     )
-    .highlight_style(Style::default().fg(INK).bg(CREAM))
+    .row_highlight_style(Style::default().fg(INK).bg(CREAM))
     .highlight_symbol("» ");
     f.render_stateful_widget(t, area, &mut ts);
 }
@@ -2154,7 +2153,7 @@ fn settings_tab(f: &mut Frame, area: Rect, app: &mut App) {
             .title(" g grant nimbusa · x revoke · ↵ activity ")
             .border_style(Style::default().fg(CREAM)),
     )
-    .highlight_style(Style::default().fg(INK).bg(CREAM))
+    .row_highlight_style(Style::default().fg(INK).bg(CREAM))
     .highlight_symbol("» ");
     f.render_stateful_widget(t, rows[1], &mut ts);
 }
@@ -2278,7 +2277,7 @@ fn render_debug(args: &[String]) {
     for y in 0..buf.area.height {
         let mut line = String::new();
         for x in 0..buf.area.width {
-            line.push_str(buf.get(x, y).symbol());
+            line.push_str(buf[(x, y)].symbol());
         }
         println!("{}", line.trim_end());
     }

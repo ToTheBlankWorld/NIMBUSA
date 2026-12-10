@@ -42,7 +42,8 @@ NIMBUSA SHIELD (ddos)\n\
   ddos incidents [--json]   recorded incidents\n\
   ddos incident <id>        one incident report\n\
   ddos baseline [reset]     learned normal traffic (reset relearns from scratch)
-  alerts test               send a test alert webhook\n\
+  alerts test               send a test alert webhook
+  fleet serve [port]        fleet controller listener (incident ingest)\n\
   ddos policy               detection thresholds + mitigation policy\n\
   ddos mitigation           active automatic firewall rules\n\
   ddos recover              force rollback of automatic rules now\n\
@@ -273,6 +274,18 @@ pub fn run(args: &[String]) -> io::Result<()> {
         }
 
         "ddos" => return ddos(&args[1..], &cfg),
+        "fleet" => {
+            match args.get(1).map(|s| s.as_str()) {
+                Some("serve") => {
+                    let port: u16 = args
+                        .get(2)
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(cfg.fleet_port);
+                    return fleet_serve(&cfg, port);
+                }
+                _ => println!("nimbusa fleet: serve [port]  (controller listener; agents push via [fleet] push_url)"),
+            }
+        }
         "alerts" => return alerts_cmd(&args[1..], &cfg),
         "audit" => return audit_cmd(&args[1..]),
         "config" => return config_cmd(&args[1..], &loaded.warnings),
@@ -479,6 +492,8 @@ fn ddos(args: &[String], cfg: &Config) -> io::Result<()> {
             println!("  audit                {}", if cfg.audit_enabled { "ENABLED (hash chain)" } else { "disabled" });
             println!("  alerts               {} (cooldown {}s)", if cfg.alerts_enabled { "ENABLED" } else { "disabled" }, cfg.alerts_cooldown_secs);
             println!("  metrics              {} (127.0.0.1:{})", if cfg.metrics_enabled { "ENABLED" } else { "disabled" }, cfg.metrics_port);
+            println!("  upstream escalate    {} after {}s sustained volumetric", if cfg.upstream_escalate_cmd.trim().is_empty() { "disabled" } else { "ENABLED" }, cfg.upstream_escalate_after_secs);
+            println!("  fleet push           {}", if cfg.fleet_push_url.trim().is_empty() { "disabled" } else { "ENABLED" });
         }
         "mitigation" => {
             let store = crate::shield::mitigate::load_store();
@@ -581,7 +596,10 @@ fn daemon(cfg: &Config) -> io::Result<()> {
     println!("NIMBUSA SHIELD daemon starting — {}", now_str());
     #[cfg(unix)]
     unsafe {
-        libc::signal(libc::SIGHUP, on_sighup as libc::sighandler_t);
+        libc::signal(
+            libc::SIGHUP,
+            on_sighup as *const () as libc::sighandler_t,
+        );
     }
     let shield = Shield::spawn(cfg.clone());
     if cfg.metrics_enabled {
@@ -954,11 +972,12 @@ fn html_report(i: &crate::shield::incident::Incident) -> String {
     let e = html_escape;
     let mut sig_rows = String::new();
     for s in &i.signals {
-        let pct = if s.weight > 0 {
-            (s.points * 100 / s.weight).min(100)
-        } else {
-            0
-        };
+        let pct = s
+            .points
+            .saturating_mul(100)
+            .checked_div(s.weight)
+            .map(|p| p.min(100))
+            .unwrap_or(0);
         sig_rows.push_str(&format!(
             "<tr><td>{}</td><td>{}/{} (+{})</td><td><div class=\"bar\"><i style=\"width:{}%\"></i></div></td><td>{}</td></tr>\n",
             e(&s.label),
@@ -1114,6 +1133,113 @@ fn serve_metrics(shield: Shield, port: u16) {
         );
         let _ = stream.write_all(resp.as_bytes());
     }
+}
+
+/// Fleet controller: loopback HTTP listener receiving HMAC-signed incident
+/// pushes from other NIMBUSA instances (`[fleet] push_url`). Ingested
+/// incidents are deduped by id into the local store and audited.
+fn fleet_serve(cfg: &Config, port: u16) -> io::Result<()> {
+    use std::io::{Read as _, Write as _};
+    let listener = std::net::TcpListener::bind(("127.0.0.1", port))?;
+    println!("fleet controller listening on 127.0.0.1:{port} (POST incident JSON, HMAC-verified when fleet.push_secret set)");
+    for stream in listener.incoming() {
+        let mut stream = match stream {
+            Ok(s) => s,
+            Err(_) => continue,
+        };
+        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+        let mut buf: Vec<u8> = Vec::new();
+        let mut chunk = [0u8; 8192];
+        // read headers first, then exactly Content-Length body bytes
+        let mut header_end: Option<usize> = None;
+        let mut clen: usize = 0;
+        loop {
+            match stream.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    buf.extend_from_slice(&chunk[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            header_end = Some(pos + 4);
+                            let head = String::from_utf8_lossy(&buf[..pos]).to_lowercase();
+                            clen = head
+                                .lines()
+                                .find_map(|l| l.strip_prefix("content-length:"))
+                                .and_then(|v| v.trim().parse().ok())
+                                .unwrap_or(0);
+                        }
+                    }
+                    if let Some(he) = header_end {
+                        if buf.len() >= he + clen {
+                            break;
+                        }
+                    }
+                    if buf.len() > 1_048_576 {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        let (code, msg) = handle_fleet_request(cfg, &buf);
+        println!("fleet: {code} {msg}");
+        let resp = format!(
+            "HTTP/1.1 {code} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            msg.len(),
+            msg
+        );
+        let _ = stream.write_all(resp.as_bytes());
+    }
+    Ok(())
+}
+
+fn handle_fleet_request(cfg: &Config, buf: &[u8]) -> (u16, String) {
+    let text = String::from_utf8_lossy(buf);
+    let Some(split) = text.find("\r\n\r\n") else {
+        return (400, "bad request".into());
+    };
+    let (head, body) = (&text[..split], &text[split + 4..]);
+    if !head.starts_with("POST ") {
+        return (405, "POST only".into());
+    }
+    if !cfg.fleet_push_secret.trim().is_empty() {
+        let sig = head
+            .lines()
+            .find_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                if k.trim().eq_ignore_ascii_case("x-nimbusa-signature") {
+                    Some(v.trim().to_string())
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_default();
+        let expect =
+            crate::sha256::hmac_sha256_hex(cfg.fleet_push_secret.as_bytes(), body.as_bytes());
+        let ct_eq = sig.len() == expect.len()
+            && sig
+                .bytes()
+                .zip(expect.bytes())
+                .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+                == 0;
+        if !ct_eq {
+            return (401, "bad signature".into());
+        }
+    }
+    let inc: crate::shield::incident::Incident = match serde_json::from_str(body.trim()) {
+        Ok(v) => v,
+        Err(_) => return (400, "invalid incident json".into()),
+    };
+    let mut store = crate::shield::incident::load();
+    if store.incidents.iter().any(|i| i.id == inc.id) {
+        return (200, "duplicate ignored".into());
+    }
+    let id = inc.id.clone();
+    store.incidents.push(inc);
+    crate::shield::incident::save(&mut store);
+    let mut auditor = audit::Auditor::open(cfg.audit_enabled, &cfg.audit_anchor_cmd);
+    auditor.record("FLEET_INGEST", &id, "NORMAL", "ingest", &format!("incident {id} received from fleet agent"));
+    (200, "stored".into())
 }
 
 #[cfg(test)]

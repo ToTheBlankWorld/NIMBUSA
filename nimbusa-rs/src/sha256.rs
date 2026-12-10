@@ -159,6 +159,29 @@ pub fn sha256_hex(data: &str) -> String {
     hex(&h.finish())
 }
 
+/// HMAC-SHA256 (RFC 2104) over the in-tree primitive — used to sign fleet
+/// incident pushes between NIMBUSA instances. Lowercase hex.
+pub fn hmac_sha256_hex(key: &[u8], msg: &[u8]) -> String {
+    let mut k = [0u8; 64];
+    if key.len() > 64 {
+        let mut h = Sha256::new();
+        h.update(key);
+        k[..32].copy_from_slice(&h.finish());
+    } else {
+        k[..key.len()].copy_from_slice(key);
+    }
+    let ipad: Vec<u8> = k.iter().map(|b| b ^ 0x36).collect();
+    let opad: Vec<u8> = k.iter().map(|b| b ^ 0x5c).collect();
+    let mut inner = Sha256::new();
+    inner.update(&ipad);
+    inner.update(msg);
+    let inner_hash = inner.finish();
+    let mut outer = Sha256::new();
+    outer.update(&opad);
+    outer.update(&inner_hash);
+    hex(&outer.finish())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,6 +223,20 @@ mod tests {
         a.update(b"shield-");
         a.update(b"audit");
         assert_eq!(hex(&a.finish()), sha256_hex("nimbusa-shield-audit"));
+    }
+
+    #[test]
+    fn hmac_rfc4231_vectors() {
+        // RFC 4231 Test Case 1
+        assert_eq!(
+            hmac_sha256_hex(&[0x0b; 20], b"Hi There"),
+            "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+        );
+        // RFC 4231 Test Case 2
+        assert_eq!(
+            hmac_sha256_hex(b"Jefe", b"what do ya want for nothing?"),
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
     }
 
     #[test]

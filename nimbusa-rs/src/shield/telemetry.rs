@@ -267,6 +267,22 @@ fn hex_ipv4(field: &str) -> Option<String> {
     Some(format!("{}.{}.{}.{}", b[0], b[1], b[2], b[3]))
 }
 
+/// Decode a /proc/net/tcp6 hex address (four little-endian u32 words)
+/// into canonical IPv6 text. Shared with the inventory module.
+pub fn hex_ipv6(field: &str) -> Option<String> {
+    let addr = field.split(':').next()?;
+    if addr.len() != 32 {
+        return None;
+    }
+    let mut bytes = [0u8; 16];
+    for (i, chunk) in addr.as_bytes().chunks(8).enumerate() {
+        let s = std::str::from_utf8(chunk).ok()?;
+        let v = u32::from_str_radix(s, 16).ok()?;
+        bytes[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    Some(std::net::Ipv6Addr::from(bytes).to_string())
+}
+
 /// Live connection census. Returns state counts plus the per-source connection
 /// map, which the detector uses for connection-concentration signals.
 #[derive(Default)]
@@ -320,10 +336,10 @@ pub fn connections() -> ConnCensus {
             if !local_port.map(|p| listen_ports.contains(&p)).unwrap_or(false) {
                 continue; // outbound socket: its remote is a destination, not a source
             }
-            // only IPv4 remotes are resolvable to a source key here; v6 still
-            // counts toward the state totals above
-            if let Some(ip) = hex_ipv4(f[2]) {
-                if ip == "0.0.0.0" {
+            // IPv4 and IPv6 remotes both resolve to source keys now.
+            let remote = hex_ipv4(f[2]).or_else(|| hex_ipv6(f[2]));
+            if let Some(ip) = remote {
+                if ip == "0.0.0.0" || ip == "::" {
                     continue;
                 }
                 if is_private(&ip) {
@@ -399,6 +415,17 @@ mod tests {
         assert_eq!(hex_ipv4("0100007F:1F90").as_deref(), Some("127.0.0.1"));
         assert_eq!(hex_ipv4("0F02000A:0050").as_deref(), Some("10.0.2.15"));
         assert_eq!(hex_ipv4("short:0050"), None);
+    }
+
+    #[test]
+    fn decodes_proc_net_tcp6_address() {
+        // 2001:db8::1 as four little-endian u32 words + port 8080 (1F90)
+        assert_eq!(
+            hex_ipv6("b80d0120000000000000000001000000:1F90").as_deref(),
+            Some("2001:db8::1")
+        );
+        assert_eq!(hex_ipv6("00000000000000000000000000000000:0000").as_deref(), Some("::"));
+        assert_eq!(hex_ipv6("0100007F:1F90"), None);
     }
 
     #[test]

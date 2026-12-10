@@ -171,7 +171,7 @@ impl TickAgg {
             if !r.method.is_empty() {
                 a.by_method.add(&r.method, 1);
             }
-            a.by_net.add(&crate::util::slash24(&r.ip), 1);
+            a.by_net.add(&crate::util::network_key(&r.ip), 1);
             a.by_ip_ep.add(&format!("{}\u{1}{}", r.ip, r.endpoint()), 1);
         }
         a

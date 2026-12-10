@@ -6,9 +6,9 @@
 //! A single tick will never ingest more than `MAX_TICK_BYTES`, so a log that
 //! explodes during an attack cannot turn the reader itself into the outage.
 //!
-//! Both Traefik formats are understood: JSON (`--accesslog.format=json`) and
-//! the default extended CLF.
-use crate::util::valid_ip;
+//! Traefik JSON (`--accesslog.format=json`) and the default extended CLF are
+//! understood, plus the common nginx/Caddy JSON field conventions. The CLF
+//! parser also accepts generic combined-log lines.
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 
@@ -83,43 +83,82 @@ fn json_u64(v: &serde_json::Value, k: &str) -> u64 {
         .unwrap_or(0)
 }
 
-/// Traefik JSON line -> Req.
+fn json_str_any(v: &serde_json::Value, keys: &[&str]) -> String {
+    for k in keys {
+        let s = json_str(v, k);
+        if !s.is_empty() {
+            return s;
+        }
+    }
+    String::new()
+}
+fn json_u64_any(v: &serde_json::Value, keys: &[&str]) -> u64 {
+    for k in keys {
+        let n = json_u64(v, k);
+        if n != 0 {
+            return n;
+        }
+    }
+    0
+}
+fn strip_port(s: &str) -> String {
+    // "[2001:db8::1]:5678" -> "2001:db8::1"; "1.2.3.4:5678" -> "1.2.3.4"
+    let t = s.trim();
+    if let Some(rest) = t.strip_prefix('[') {
+        if let Some(end) = rest.find(']') {
+            return rest[..end].to_string();
+        }
+    }
+    match t.rsplit_once(':') {
+        Some((a, p)) if p.chars().all(|c| c.is_ascii_digit()) && !p.is_empty() && a.matches(':').count() <= 1 => {
+            a.to_string()
+        }
+        _ => t.to_string(),
+    }
+}
+
+/// JSON access line -> Req. Traefik field names first, then the common
+/// nginx/Caddy JSON conventions (remote_addr, request_method, uri, status,
+/// body_bytes_sent, http_user_agent, request_time in seconds).
 fn parse_json(line: &str) -> Option<Req> {
     let v: serde_json::Value = serde_json::from_str(line).ok()?;
     if !v.is_object() {
         return None;
     }
-    let mut ip = json_str(&v, "ClientHost");
+    let mut ip = json_str_any(&v, &["ClientHost", "remote_addr", "RemoteAddr", "client_ip"]);
     if ip.is_empty() {
         // ClientAddr carries "ip:port"
-        ip = json_str(&v, "ClientAddr")
-            .rsplit_once(':')
-            .map(|(a, _)| a.to_string())
-            .unwrap_or_default();
+        ip = strip_port(&json_str_any(&v, &["ClientAddr", "remote_addr"]));
+    } else {
+        ip = strip_port(&ip);
     }
-    let ip = valid_ip(ip.trim_matches(['[', ']']))?;
-    // Duration is nanoseconds in Traefik's JSON output
+    let ip = crate::util::valid_ip_any(ip.trim_matches(['[', ']']))?;
+    // Duration is nanoseconds in Traefik's JSON output; nginx request_time
+    // is fractional seconds.
     let dur_ns = v
         .get("Duration")
         .and_then(|x| x.as_f64())
         .unwrap_or(0.0)
         .max(0.0);
+    let duration_ms = if dur_ns > 0.0 {
+        dur_ns / 1.0e6
+    } else {
+        let secs = ["request_time", "upstream_response_time", "duration"]
+            .iter()
+            .filter_map(|k| v.get(*k).and_then(|x| x.as_f64()))
+            .next()
+            .unwrap_or(0.0);
+        secs.max(0.0) * 1000.0
+    };
     Some(Req {
         ip,
-        method: json_str(&v, "RequestMethod"),
-        host: json_str(&v, "RequestHost"),
-        path: json_str(&v, "RequestPath"),
-        status: json_u64(&v, "DownstreamStatus").min(u16::MAX as u64) as u16,
-        bytes: json_u64(&v, "DownstreamContentSize"),
-        ua: {
-            let u = json_str(&v, "request_User-Agent");
-            if u.is_empty() {
-                json_str(&v, "RequestUserAgent")
-            } else {
-                u
-            }
-        },
-        duration_ms: dur_ns / 1.0e6,
+        method: json_str_any(&v, &["RequestMethod", "request_method", "method"]),
+        host: json_str_any(&v, &["RequestHost", "host", "http_host"]),
+        path: json_str_any(&v, &["RequestPath", "request_uri", "uri", "path"]),
+        status: json_u64_any(&v, &["DownstreamStatus", "status", "request_status"]).min(u16::MAX as u64) as u16,
+        bytes: json_u64_any(&v, &["DownstreamContentSize", "body_bytes_sent", "bytes_sent", "content_length"]),
+        ua: json_str_any(&v, &["request_User-Agent", "RequestUserAgent", "http_user_agent", "user_agent"]),
+        duration_ms,
     })
 }
 
@@ -167,7 +206,7 @@ fn parse_clf(line: &str) -> Option<Req> {
     if bare.is_empty() || quoted.is_empty() {
         return None;
     }
-    let ip = valid_ip(&bare[0])?;
+    let ip = crate::util::valid_ip_any(&bare[0])?;
     let reqline: Vec<&str> = quoted[0].split_whitespace().collect();
     // bare after the address: "-", user, status, size, count, duration
     let nums: Vec<&String> = bare.iter().skip(1).filter(|s| s.as_str() != "-").collect();
@@ -335,6 +374,25 @@ mod tests {
     fn parses_client_addr_with_port() {
         let l = r#"{"ClientAddr":"198.51.100.4:53422","RequestPath":"/","DownstreamStatus":204}"#;
         assert_eq!(parse_line(l).unwrap().ip, "198.51.100.4");
+    }
+
+    #[test]
+    fn parses_nginx_json_and_ipv6() {
+        let r = parse_line(
+            "{\"remote_addr\":\"203.0.113.9\",\"request_method\":\"POST\",\"uri\":\"/login\",\"status\":403,\"body_bytes_sent\":128,\"http_user_agent\":\"curl/8\",\"request_time\":0.25}",
+        )
+        .unwrap();
+        assert_eq!(r.ip, "203.0.113.9");
+        assert_eq!(r.method, "POST");
+        assert_eq!(r.path, "/login");
+        assert_eq!(r.status, 403);
+        assert_eq!(r.bytes, 128);
+        assert_eq!(r.duration_ms, 250.0);
+        let v6 = parse_line(
+            "{\"ClientHost\":\"2001:db8::7\",\"RequestMethod\":\"GET\",\"RequestPath\":\"/\",\"DownstreamStatus\":200}",
+        )
+        .unwrap();
+        assert_eq!(v6.ip, "2001:db8::7");
     }
 
     #[test]

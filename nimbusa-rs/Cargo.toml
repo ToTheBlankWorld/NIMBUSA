@@ -19,8 +19,8 @@ serde_json = "1"
 # The terminal UI deps are only used by the `nimbusa` binary. Making them
 # optional lets the library's test suite build without a terminal backend
 # (and therefore without a mingw import-lib toolchain on some dev hosts).
-ratatui = { version = "0.26", optional = true }
-crossterm = { version = "0.27", optional = true }
+ratatui = { version = "0.29", optional = true }
+crossterm = { version = "0.29", optional = true }
 
 [features]
 default = ["tui"]

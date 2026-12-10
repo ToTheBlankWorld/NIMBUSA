@@ -164,6 +164,24 @@ pub fn valid_ip(s: &str) -> Option<String> {
     }
 }
 
+/// IPv6 address (std parser; zone ids rejected). Detection accepts v6
+/// sources even though automatic blocking remains IPv4-only (see mitigate).
+pub fn valid_ip6(s: &str) -> Option<String> {
+    use std::net::Ipv6Addr;
+    s.parse::<Ipv6Addr>().ok().and_then(|a| {
+        if s.contains('%') {
+            None
+        } else {
+            Some(a.to_string())
+        }
+    })
+}
+
+/// IPv4 or IPv6 address, canonicalized.
+pub fn valid_ip_any(s: &str) -> Option<String> {
+    valid_ip(s).or_else(|| valid_ip6(s))
+}
+
 /// IPv4 address or CIDR, e.g. "10.0.0.0/24". Checked before ANY firewall action.
 pub fn valid_ip_or_cidr(s: &str) -> bool {
     let (ip, mask) = match s.split_once('/') {
@@ -225,10 +243,27 @@ pub fn find_ip(s: &str) -> Option<String> {
             i += 1;
         }
     }
+    // IPv6 fallback: token scan (auth logs put addresses in their own token).
+    for tok in s.split_whitespace() {
+        let t = tok.trim_matches(|c| matches!(c, '(' | ')' | '[' | ']' | ',' | ';'));
+        if t.contains(':') {
+            if let Some(ip) = valid_ip6(t) {
+                return Some(ip);
+            }
+        }
+    }
     None
 }
 
 pub fn is_private(ip: &str) -> bool {
+    if let Ok(v6) = ip.parse::<std::net::Ipv6Addr>() {
+        let seg = v6.segments();
+        return v6.is_loopback()
+            || v6.is_unspecified()
+            || (seg[0] & 0xfe00) == 0xfc00 // fc00::/7 unique-local
+            || (seg[0] & 0xffc0) == 0xfe80 // fe80::/10 link-local
+            || (seg[0] & 0xffc0) == 0xfec0; // fec0::/10 site-local (deprecated)
+    }
     ip.starts_with("10.")
         || ip.starts_with("192.168.")
         || ip.starts_with("127.")
@@ -248,6 +283,33 @@ pub fn slash24(ip: &str) -> String {
     } else {
         ip.to_string()
     }
+}
+
+/// Network grouping key: /24 for IPv4, /64 for IPv6.
+pub fn network_key(ip: &str) -> String {
+    if let Ok(v4) = ip.parse::<std::net::Ipv4Addr>() {
+        let o = v4.octets();
+        return format!("{}.{}.{}.0/24", o[0], o[1], o[2]);
+    }
+    if let Ok(v6) = ip.parse::<std::net::Ipv6Addr>() {
+        let s = v6.segments();
+        return format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3]);
+    }
+    ip.to_string()
+}
+
+/// Coarse grouping key: /16 for IPv4, /32 for IPv6. Used to spot floods
+/// spread thinly across many /24s inside one allocation boundary.
+pub fn network16_key(ip: &str) -> String {
+    if let Ok(v4) = ip.parse::<std::net::Ipv4Addr>() {
+        let o = v4.octets();
+        return format!("{}.{}.0.0/16", o[0], o[1]);
+    }
+    if let Ok(v6) = ip.parse::<std::net::Ipv6Addr>() {
+        let s = v6.segments();
+        return format!("{:x}:{:x}::/32", s[0], s[1]);
+    }
+    ip.to_string()
 }
 
 pub fn ts_of(line: &str) -> String {
@@ -282,7 +344,7 @@ fn geo_cache() -> &'static Mutex<HashMap<String, String>> {
 }
 
 pub fn geo(ip: &str) -> String {
-    if valid_ip(ip).is_none() {
+    if valid_ip_any(ip).is_none() {
         return "?".into();
     }
     if let Some(c) = geo_cache().lock().unwrap().get(ip) {
@@ -386,8 +448,28 @@ mod tests {
     }
 
     #[test]
-    fn network_key() {
+    fn slash24_and_network_keys() {
         assert_eq!(slash24("203.0.113.55"), "203.0.113.0/24");
+        assert_eq!(network_key("203.0.113.55"), "203.0.113.0/24");
+        assert_eq!(network_key("2001:db8:1:2::1"), "2001:db8:1:2::/64");
+        assert_eq!(network16_key("203.0.113.55"), "203.0.0.0/16");
+        assert_eq!(network16_key("2001:db8:1:2::1"), "2001:db8::/32");
+    }
+
+    #[test]
+    fn ipv6_validation_and_private_ranges() {
+        assert_eq!(valid_ip6("2001:db8::1").unwrap(), "2001:db8::1");
+        assert!(valid_ip6("2001:db8::1%eth0").is_none());
+        assert!(valid_ip6("999.1.1.1").is_none());
+        assert!(valid_ip_any("::1").is_some());
+        assert!(is_private("fd00::1"));
+        assert!(is_private("fe80::1"));
+        assert!(is_private("::1"));
+        assert!(!is_private("2001:db8::1"));
+        assert_eq!(
+            find_ip("Failed password from 2001:db8::5 port 22").as_deref(),
+            Some("2001:db8::5")
+        );
     }
 
     #[test]

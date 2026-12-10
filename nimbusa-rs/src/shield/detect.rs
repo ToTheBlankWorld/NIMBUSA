@@ -20,7 +20,6 @@ use super::baseline::Baseline;
 use super::health::{Report, State};
 use super::window::{Window, WindowView, OTHER};
 use crate::config::{Config, Threat};
-use crate::util::slash24;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -782,7 +781,7 @@ fn rank_suspects(view: &WindowView, win: &Window, m: &Metrics, cfg: &Config) -> 
     let secs = view.secs.max(1) as f64;
     let mut out: Vec<Suspect> = Vec::new();
     for (ip, count) in view.by_ip.map.iter() {
-        if ip == OTHER || crate::util::valid_ip(ip).is_none() {
+        if ip == OTHER || crate::util::valid_ip_any(ip).is_none() {
             continue;
         }
         let rpm = *count as f64 * 60.0 / secs;
@@ -834,20 +833,36 @@ fn rank_suspects(view: &WindowView, win: &Window, m: &Metrics, cfg: &Config) -> 
     out
 }
 
-/// Group suspects by /24 — used when a flood is spread thinly across a network
-/// and blocking address by address would never keep up.
+/// Group suspects by network — used when a flood is spread thinly across a
+/// network and blocking address by address would never keep up. Primary
+/// grouping is /24 (IPv6: /64); additionally, a /16 (IPv6: /32) grouping is
+/// reported when a much larger crowd concentrates there, which catches
+/// floods cycling through many /24s inside one allocation.
 pub fn network_suspects(suspects: &[Suspect], min_members: usize) -> Vec<(String, usize, f64)> {
+    use crate::util::{network16_key, network_key};
     let mut by_net: HashMap<String, (usize, f64)> = HashMap::new();
+    let mut by16: HashMap<String, (usize, f64)> = HashMap::new();
     for s in suspects {
-        let e = by_net.entry(slash24(&s.ip)).or_insert((0, 0.0));
+        let e = by_net.entry(network_key(&s.ip)).or_insert((0, 0.0));
         e.0 += 1;
         e.1 += s.rpm;
+        let e16 = by16.entry(network16_key(&s.ip)).or_insert((0, 0.0));
+        e16.0 += 1;
+        e16.1 += s.rpm;
     }
     let mut v: Vec<(String, usize, f64)> = by_net
         .into_iter()
         .filter(|(_, (n, _))| *n >= min_members)
         .map(|(k, (n, r))| (k, n, r))
         .collect();
+    // Coarse groups only at a higher bar, and only when they add information
+    // beyond a single qualifying /24 already listed.
+    let wide_min = (min_members * 3).max(min_members + 1);
+    for (k, (n, r)) in by16 {
+        if n >= wide_min {
+            v.push((k, n, r));
+        }
+    }
     v.sort_by_key(|t| Reverse(t.1));
     v
 }
@@ -1317,9 +1332,12 @@ mod tests {
             })
             .collect();
         let nets = network_suspects(&suspects, 10);
-        assert_eq!(nets.len(), 1);
+        // /24 group plus the /16 group (40 >= 3*10 wide bar), /24 first.
+        assert_eq!(nets.len(), 2);
         assert_eq!(nets[0].0, "45.66.77.0/24");
         assert_eq!(nets[0].1, 40);
+        assert_eq!(nets[1].0, "45.66.0.0/16");
+        assert_eq!(nets[1].1, 40);
     }
 
     #[test]

@@ -187,7 +187,10 @@ pub fn parse_proc_net_tcp(body: &str, v6: bool) -> Vec<Service> {
             None => continue,
         };
         let (bind, proto) = if v6 {
-            ("::".to_string(), "TCP6")
+            (
+                crate::shield::telemetry::hex_ipv6(addr).unwrap_or_else(|| "::".into()),
+                "TCP6",
+            )
         } else {
             (hex_v4(addr).unwrap_or_else(|| "0.0.0.0".into()), "TCP")
         };

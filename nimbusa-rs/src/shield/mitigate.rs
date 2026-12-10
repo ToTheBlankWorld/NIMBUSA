@@ -16,7 +16,7 @@ use super::detect::Suspect;
 use crate::config::Config;
 use crate::firewall;
 use crate::paths;
-use crate::util::{epoch, have, run_status, valid_ip, valid_ip_or_cidr, write_atomic};
+use crate::util::{epoch, have, run_status, valid_ip_or_cidr, write_atomic};
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
@@ -181,12 +181,12 @@ fn ipt(args: &[&str]) -> (bool, String) {
 pub fn protected_addresses() -> Vec<String> {
     let mut v = firewall::whitelist_list();
     if let Ok(c) = std::env::var("SSH_CLIENT") {
-        if let Some(ip) = c.split_whitespace().next().and_then(valid_ip) {
+        if let Some(ip) = c.split_whitespace().next().and_then(crate::util::valid_ip_any) {
             v.push(ip);
         }
     }
     if let Ok(c) = std::env::var("SSH_CONNECTION") {
-        if let Some(ip) = c.split_whitespace().next().and_then(valid_ip) {
+        if let Some(ip) = c.split_whitespace().next().and_then(crate::util::valid_ip_any) {
             v.push(ip);
         }
     }
@@ -199,6 +199,16 @@ pub fn protected_addresses() -> Vec<String> {
 /// Whitelist / self-protection check. Returns Some(reason) when the address
 /// must be left alone.
 pub fn refuse_reason(ip: &str, protected: &[String]) -> Option<String> {
+    // IPv6 sources are detected and scored, but automatic blocking is
+    // IPv4-only today (inet ipsets/iptables): refuse honestly, never
+    // silently pretend a v6 rule was installed.
+    let bare = ip.split('/').next().unwrap_or(ip);
+    if crate::util::valid_ip6(bare).is_some() {
+        return Some(format!(
+            "MITIGATION_SKIPPED_IPV6 {} (detection-only; blocking is IPv4-only)",
+            ip
+        ));
+    }
     if !valid_ip_or_cidr(ip) {
         return Some(format!("MITIGATION_SKIPPED_INVALID target '{}'", ip));
     }
@@ -383,6 +393,12 @@ impl Mitigator {
         ttl: u64,
         protected: &[String],
     ) -> Result<(), String> {
+        if net.contains(':') {
+            return Err(format!(
+                "MITIGATION_SKIPPED_IPV6 network {} (detection-only; blocking is IPv4-only)",
+                net
+            ));
+        }
         if !valid_ip_or_cidr(net) {
             return Err(format!("MITIGATION_SKIPPED_INVALID network '{}'", net));
         }

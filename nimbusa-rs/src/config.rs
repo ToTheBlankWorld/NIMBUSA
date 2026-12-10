@@ -81,6 +81,18 @@ pub struct Config {
     // [metrics]
     pub metrics_enabled: bool,
     pub metrics_port: u16,
+
+    // [upstream] — operator command fired when a volumetric attack saturates
+    // the local link for escalate_after_secs (e.g. provider API call).
+    pub upstream_escalate_cmd: String,
+    pub upstream_escalate_after_secs: u64,
+    pub upstream_escalate_cooldown_secs: u64,
+
+    // [fleet] — push finalized incidents to a controller; serve port for
+    // `nimbusa fleet serve` (loopback listener).
+    pub fleet_push_url: String,
+    pub fleet_push_secret: String,
+    pub fleet_port: u16,
 }
 
 impl Default for Config {
@@ -130,6 +142,14 @@ impl Default for Config {
 
             metrics_enabled: false,
             metrics_port: 9898,
+
+            upstream_escalate_cmd: String::new(),
+            upstream_escalate_after_secs: 0,
+            upstream_escalate_cooldown_secs: 600,
+
+            fleet_push_url: String::new(),
+            fleet_push_secret: String::new(),
+            fleet_port: 9899,
         }
     }
 }
@@ -271,6 +291,20 @@ impl Config {
 
         flag!("metrics.enabled", metrics_enabled);
         num!("metrics.port", metrics_port, u16);
+
+        if let Some(v) = p.get("upstream.escalate_cmd") {
+            c.upstream_escalate_cmd = v.clone();
+        }
+        num!("upstream.escalate_after_secs", upstream_escalate_after_secs, u64);
+        num!("upstream.escalate_cooldown_secs", upstream_escalate_cooldown_secs, u64);
+
+        if let Some(v) = p.get("fleet.push_url") {
+            c.fleet_push_url = v.clone();
+        }
+        if let Some(v) = p.get("fleet.push_secret") {
+            c.fleet_push_secret = v.clone();
+        }
+        num!("fleet.port", fleet_port, u16);
 
         w.extend(c.clamp());
         Loaded {
@@ -417,6 +451,24 @@ impl Config {
             9898,
             "metrics.port must be >= 1 — set to 9898"
         );
+        fix!(
+            self.upstream_escalate_after_secs > 86400,
+            upstream_escalate_after_secs,
+            86400,
+            "upstream.escalate_after_secs capped at 86400"
+        );
+        fix!(
+            self.upstream_escalate_cooldown_secs > 86400,
+            upstream_escalate_cooldown_secs,
+            86400,
+            "upstream.escalate_cooldown_secs capped at 86400"
+        );
+        fix!(
+            self.fleet_port == 0,
+            fleet_port,
+            9899,
+            "fleet.port must be >= 1 — set to 9899"
+        );
 
         // thresholds must be strictly increasing, or a score can never land in a band
         let mut t = [
@@ -516,6 +568,16 @@ impl Config {
             s,
             "\n[metrics]\nenabled = {}\nport = {}",
             self.metrics_enabled, self.metrics_port
+        );
+        let _ = writeln!(
+            s,
+            "\n[upstream]\nescalate_cmd = \"{}\"\nescalate_after_secs = {}\nescalate_cooldown_secs = {}",
+            self.upstream_escalate_cmd, self.upstream_escalate_after_secs, self.upstream_escalate_cooldown_secs
+        );
+        let _ = writeln!(
+            s,
+            "\n[fleet]\npush_url = \"{}\"\npush_secret = \"{}\"\nport = {}",
+            self.fleet_push_url, self.fleet_push_secret, self.fleet_port
         );
         s
     }

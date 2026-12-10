@@ -256,6 +256,8 @@ struct Engine {
     last_probe_tick: Option<u64>,
     last_alerts: std::collections::HashMap<String, u64>,
     prev_audit_ok: bool,
+    upstream_since: u64,
+    last_upstream: u64,
     last_health: u64,
     health: Report,
     last_baseline_save: u64,
@@ -382,6 +384,8 @@ impl Engine {
             last_probe_tick: None,
             last_alerts: std::collections::HashMap::new(),
             prev_audit_ok: true,
+            upstream_since: 0,
+            last_upstream: 0,
             last_health: 0,
             health: Report::default(),
             last_baseline_save: 0,
@@ -717,6 +721,57 @@ impl Engine {
             inc.recovery_state = self.recovery.state.as_str().into();
             inc.blocked_sources = self.mitigator.blocked_count() as u32;
         }
+
+        // ---- UPSTREAM escalation (volumetric saturating the local link) --
+        // Host-local mitigation cannot drop packets the ISP link already
+        // discarded; after a sustained volumetric classification, hand off
+        // to the operator's upstream command (provider API etc.), audited.
+        let now = input.now;
+        if a.attack == detect::AttackType::VolumetricAnomaly {
+            if self.upstream_since == 0 {
+                self.upstream_since = now;
+            }
+            if upstream_due(
+                self.upstream_since,
+                self.last_upstream,
+                now,
+                self.cfg.upstream_escalate_after_secs,
+                self.cfg.upstream_escalate_cooldown_secs,
+                !self.cfg.upstream_escalate_cmd.trim().is_empty(),
+            ) {
+                self.last_upstream = now;
+                let payload = serde_json::json!({
+                    "event": "UPSTREAM_ESCALATION",
+                    "attack": a.attack.as_str(),
+                    "score": a.score,
+                    "rx_bps": a.metrics.rx_bps,
+                    "rps": a.metrics.rps,
+                    "time": crate::util::now_str(),
+                })
+                .to_string();
+                let cmd = self.cfg.upstream_escalate_cmd.clone();
+                let detail = format!(
+                    "volumetric sustained {}s (score {}, {:.1} kB/s in) — upstream command fired",
+                    now.saturating_sub(self.upstream_since),
+                    a.score,
+                    a.metrics.rx_bps / 1000.0
+                );
+                self.auditor.record("UPSTREAM", "-", "CRITICAL", "escalate", &detail);
+                std::thread::Builder::new()
+                    .name("nimbusa-upstream".into())
+                    .spawn(move || {
+                        let _ = std::process::Command::new("sh")
+                            .arg("-c")
+                            .arg(&cmd)
+                            .env("NIMBUSA_UPSTREAM_JSON", &payload)
+                            .output();
+                    })
+                    .ok();
+                self.note(format!("upstream escalation fired — {}", detail));
+            }
+        } else {
+            self.upstream_since = 0;
+        }
     }
 
     fn open_incident(&mut self, a: &Assessment) {
@@ -727,7 +782,7 @@ impl Engine {
         inc.services = self
             .ctx
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .containers
             .iter()
             .map(|(n, _)| n.clone())
@@ -841,6 +896,12 @@ impl Engine {
                 inc.peak_score,
                 &detail,
             );
+            if self.writable() && !self.cfg.fleet_push_url.trim().is_empty() {
+                if let Ok(payload) = serde_json::to_string(&inc) {
+                    let cfg = self.cfg.clone();
+                    fleet_push(&cfg, &payload);
+                }
+            }
             self.store.incidents.push(inc);
             if self.writable() {
                 incident::save(&mut self.store);
@@ -972,6 +1033,46 @@ fn mitigate_chain() -> &'static str {
     super::mitigate::CHAIN
 }
 
+/// Pure upstream-escalation trigger: sustained volumetric classification
+/// past `after_secs`, at most once per `cooldown_secs`, only when a command
+/// is configured.
+fn upstream_due(since: u64, last: u64, now: u64, after: u64, cooldown: u64, cmd_set: bool) -> bool {
+    cmd_set
+        && after > 0
+        && since > 0
+        && now.saturating_sub(since) >= after
+        && now.saturating_sub(last) >= cooldown
+}
+
+/// POST a finalized incident to the fleet controller (HMAC-signed with
+/// fleet_push_secret). Synchronous with a 5s curl cap: called from
+/// finalize_incident, often immediately before process exit, where a
+/// detached thread would be killed before it ever ran.
+fn fleet_push(cfg: &Config, payload: &str) {
+    let sig =
+        crate::sha256::hmac_sha256_hex(cfg.fleet_push_secret.as_bytes(), payload.as_bytes());
+    let header = format!("X-Nimbusa-Signature: {sig}");
+    let _ = crate::util::run_status(
+        "curl",
+        &[
+            "-s",
+            "-m",
+            "5",
+            "-o",
+            "/dev/null",
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/json",
+            "-H",
+            &header,
+            "-d",
+            payload,
+            &cfg.fleet_push_url,
+        ],
+    );
+}
+
 fn push_series(v: &mut Vec<u64>, x: u64) {
     v.push(x);
     if v.len() > SERIES_LEN {
@@ -1048,6 +1149,7 @@ pub fn posture(s: &ShieldSnapshot) -> (&'static str, &'static str) {
 mod tests {
     #[cfg(unix)]
     use super::*;
+    use super::upstream_due;
     #[cfg(unix)]
     use std::time::Duration;
 
@@ -1069,6 +1171,19 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
         }
         panic!("timed out waiting for {what}");
+    }
+
+    #[test]
+    fn upstream_escalation_trigger_timing() {
+        let t0 = 1_700_000_000u64; // realistic epoch base (last=0 means never fired)
+        // not before `after`, not without a command, not inside cooldown
+        assert!(!upstream_due(t0, 0, t0 + 9, 10, 600, true));
+        assert!(upstream_due(t0, 0, t0 + 10, 10, 600, true));
+        assert!(!upstream_due(t0, 0, t0 + 10, 10, 600, false));
+        assert!(!upstream_due(t0, 0, t0 + 10, 0, 600, true));
+        assert!(!upstream_due(t0, t0 + 15, t0 + 20, 10, 600, true));
+        assert!(upstream_due(t0, t0 + 15, t0 + 615, 10, 600, true));
+        assert!(!upstream_due(0, 0, t0 + 9999, 10, 600, true));
     }
 
     #[cfg(unix)]
