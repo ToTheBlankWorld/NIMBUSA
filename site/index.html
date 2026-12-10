@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NIMBUSA — Autonomous Cloud DDoS Defense for Linux VPS</title>
+<meta name="description" content="NIMBUSA is a single-binary Rust security control center with NIMBUSA SHIELD: autonomous DDoS detection, mitigation, recovery, and tamper-evident audit for Linux VPS and cloud hosts.">
+<style>
+  :root{
+    --ink:#0e0a09; --ink2:#171210; --cream:#f2ddc0; --muted:#b8a58e; --line:#3a2f28;
+    --accent:#ff6e3c; --good:#4caf7d; --bad:#ff5c3c; --blue:#8fd3ff;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--ink);color:var(--cream);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;line-height:1.55}
+  a{color:var(--blue)}
+  .wrap{max-width:1080px;margin:0 auto;padding:0 24px}
+  header{border-bottom:1px solid var(--line);position:sticky;top:0;background:rgba(14,10,9,.92);backdrop-filter:blur(6px);z-index:10}
+  nav{display:flex;align-items:center;gap:20px;padding:14px 0}
+  nav .brand{font-weight:800;letter-spacing:.18em;font-size:1.05rem;color:var(--cream);text-decoration:none}
+  nav .links{margin-left:auto;display:flex;gap:18px;font-size:.92rem}
+  nav .links a{color:var(--muted);text-decoration:none}
+  nav .links a:hover{color:var(--cream)}
+  .hero{text-align:center;padding:64px 0 8px}
+  .hero h1{font-size:3.4rem;letter-spacing:.22em;margin:0 0 8px;font-weight:800}
+  .hero .tag{font-size:1.25rem;color:var(--muted);max-width:720px;margin:12px auto 24px}
+  .chips{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin:18px 0 28px}
+  .chip{border:1px solid var(--line);border-radius:999px;padding:4px 14px;font-size:.85rem;color:var(--muted);background:var(--ink2)}
+  .chip b{color:var(--cream)}
+  .btn{display:inline-block;padding:12px 26px;border-radius:8px;text-decoration:none;font-weight:600;margin:4px}
+  .btn.primary{background:var(--accent);color:#14090a}
+  .btn.ghost{border:1px solid var(--line);color:var(--cream)}
+  .shot{border:1px solid var(--line);border-radius:12px;overflow:hidden;margin:36px 0 10px;box-shadow:0 24px 60px rgba(0,0,0,.5)}
+  .shot img{width:100%;display:block}
+  .caption{text-align:center;color:var(--muted);font-size:.9rem;margin:8px 0 0}
+  section{padding:52px 0}
+  h2{font-size:1.7rem;margin:0 0 6px;letter-spacing:.04em}
+  .sub{color:var(--muted);margin:0 0 26px;max-width:760px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px}
+  .card{background:var(--ink2);border:1px solid var(--line);border-radius:12px;padding:20px}
+  .card h3{margin:0 0 8px;font-size:1.05rem}
+  .card p{margin:0;color:var(--muted);font-size:.95rem}
+  .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;text-align:center;margin:28px 0 0}
+  .stat{border:1px solid var(--line);border-radius:12px;padding:18px 8px;background:var(--ink2)}
+  .stat .n{font-size:1.8rem;font-weight:800;color:var(--accent)}
+  .stat .l{color:var(--muted);font-size:.85rem}
+  table{border-collapse:collapse;width:100%;background:var(--ink2);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+  th,td{padding:10px 14px;text-align:left;border-bottom:1px solid var(--line);font-size:.95rem}
+  th{color:#ffd9a0;background:#1d1613}
+  tr:last-child td{border-bottom:none}
+  .w{font-weight:700;color:var(--accent);text-align:right}
+  pre{background:#120d0b;border:1px solid var(--line);border-radius:12px;padding:20px;overflow-x:auto;font-size:.92rem}
+  code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
+  .two{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  @media (max-width:760px){.two{grid-template-columns:1fr}.hero h1{font-size:2.4rem}}
+  .warn{border-color:#5a3a2a}
+  footer{border-top:1px solid var(--line);padding:34px 0 48px;color:var(--muted);font-size:.9rem;text-align:center}
+  .pipeline{font-family:ui-monospace,Consolas,monospace;background:var(--ink2);border:1px solid var(--line);border-radius:12px;padding:16px 20px;text-align:center;color:var(--cream);overflow-x:auto;white-space:nowrap}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap">
+    <nav>
+      <a class="brand" href="#">NIMBUSA</a>
+      <div class="links">
+        <a href="#features">Features</a>
+        <a href="#detection">Detection</a>
+        <a href="#screenshots">Screenshots</a>
+        <a href="#quickstart">Quick start</a>
+        <a href="https://github.com/ToTheBlankWorld/NIMBUSA">GitHub</a>
+      </div>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <div class="hero">
+    <h1>NIMBUSA</h1>
+    <p class="tag">Autonomous DDoS detection, mitigation, recovery, and tamper-evident audit — in a single Rust binary for Linux VPS and cloud hosts.</p>
+    <div class="chips">
+      <span class="chip"><b>Rust</b> single binary</span>
+      <span class="chip"><b>Linux</b> VPS</span>
+      <span class="chip"><b>173</b> unit tests</span>
+      <span class="chip"><b>9</b> detection signals</span>
+      <span class="chip"><b>L0–L5</b> mitigation levels</span>
+      <span class="chip"><b>IPv4 + IPv6</b></span>
+    </div>
+    <a class="btn primary" href="#quickstart">Quick start</a>
+    <a class="btn ghost" href="https://github.com/ToTheBlankWorld/NIMBUSA">View on GitHub</a>
+    <div class="shot"><img src="assets/03-active-incident.png" alt="NIMBUSA SHIELD active incident view: HTTP flood score 80/100 with per-signal evidence and mitigation timeline"></div>
+    <p class="caption">Active incident view — every point of the score is explained by a live measurement.</p>
+  </div>
+
+  <section id="features">
+    <h2>Why NIMBUSA</h2>
+    <p class="sub">Built for SIH1649 (DDoS Protection System for Cloud, Ministry of Defence / SAG DRDO, Blockchain &amp; Cybersecurity theme) — and for real VPS operations.</p>
+    <div class="pipeline">OBSERVE → COLLECT → NORMALIZE → BASELINE → DETECT → CLASSIFY → SCORE → EXPLAIN → MITIGATE → VERIFY → RECOVER → AUDIT</div>
+    <div class="grid" style="margin-top:16px">
+      <div class="card"><h3>No magic thresholds</h3><p>The risk score is a weighted sum of nine independent signals, each carrying its measurement. <code>nimbusa ddos why</code> explains any verdict — no “AI detected DDoS” hand-waving.</p></div>
+      <div class="card"><h3>False-positive aware</h3><p>A viral flash crowd is classified as a <b>traffic surge</b> and never auto-blocked. Availability comes first.</p></div>
+      <div class="card"><h3>Attack-aware baseline</h3><p>The EWMA baseline freezes at score ≥ 50, so a sustained flood can never teach the system that a flood is normal.</p></div>
+      <div class="card"><h3>Reversible by design</h3><p>Automatic rules live in isolated <code>NIMBUSA-DDOS</code> chains with kernel TTLs. Permanent blacklist, whitelist, fail2ban, and Docker rules are untouchable.</p></div>
+      <div class="card"><h3>Earned recovery</h3><p>Rollback requires cooldown <i>and</i> healthy samples <i>and</i> a falling score — re-escalating automatically if the attack returns.</p></div>
+      <div class="card"><h3>Tamper-evident audit</h3><p>Every detection, mitigation, cooldown, rollback, and recovery is SHA-256 hash-chained. <code>nimbusa audit verify</code> names the first broken record.</p></div>
+    </div>
+    <div class="stats">
+      <div class="stat"><div class="n">9</div><div class="l">detection signals</div></div>
+      <div class="stat"><div class="n">L0–L5</div><div class="l">mitigation levels</div></div>
+      <div class="stat"><div class="n">173</div><div class="l">unit tests</div></div>
+      <div class="stat"><div class="n">1</div><div class="l">static binary</div></div>
+      <div class="stat"><div class="n">0</div><div class="l">external services required</div></div>
+    </div>
+  </section>
+
+  <section id="detection">
+    <h2>Detection signals</h2>
+    <p class="sub">Each signal contributes bounded points with ratio and z-score evidence against an attack-aware baseline. Bands: 0–29 Normal · 30–49 Elevated · 50–69 Suspicious · 70–84 Attack · 85–100 Critical.</p>
+    <table>
+      <tr><th>Signal</th><th>Weight</th><th>Question it answers</th></tr>
+      <tr><td>Traffic anomaly</td><td class="w">20</td><td>Is the pipe (edge or internal Docker bridge) carrying far more than normal?</td></tr>
+      <tr><td>Request-rate anomaly</td><td class="w">20</td><td>Is the application being asked for far more?</td></tr>
+      <tr><td>Source concentration</td><td class="w">15</td><td>Is one address or network responsible?</td></tr>
+      <tr><td>Endpoint concentration</td><td class="w">10</td><td>Is one resource absorbing everything?</td></tr>
+      <tr><td>Behaviour similarity</td><td class="w">10</td><td>Do many sources act like one coordinated script?</td></tr>
+      <tr><td>Connection anomaly</td><td class="w">10</td><td>Are sockets created abnormally fast or left half-open?</td></tr>
+      <tr><td>Error-rate anomaly</td><td class="w">5</td><td>Is the application starting to fail?</td></tr>
+      <tr><td>Temporal anomaly</td><td class="w">5</td><td>Is this abnormal for this hour of day?</td></tr>
+      <tr><td>Application health</td><td class="w">5</td><td>Are the protected services actually hurting?</td></tr>
+    </table>
+    <p class="sub" style="margin-top:14px">Classifications: HTTP flood · distributed HTTP flood · endpoint exhaustion · connection/SYN exhaustion · burst · slow-request anomaly · volumetric anomaly · internal container-origin anomaly · traffic surge (legitimate).</p>
+    <p class="sub">Mitigation escalates cumulatively from rate limiting (L1) through TTL’d source/network filtering (L3–L4, IPv4 + IPv6) to a SYN-rate ceiling (L5) — and rolls back only after cooldown plus verified health.</p>
+  </section>
+
+  <section id="screenshots">
+    <h2>Screenshots</h2>
+    <p class="sub">Captured from the real TUI and CLI (local simulator traffic only — no real attacks).</p>
+    <div class="two">
+      <div><div class="shot" style="margin-top:0"><img src="assets/02-shield-dashboard.png" alt="SHIELD dashboard: score, live graphs, top sources, mitigation and health panels"></div><p class="caption">SHIELD dashboard</p></div>
+      <div><div class="shot" style="margin-top:0"><img src="assets/05-cli.png" alt="CLI: ddos status, explainable why output, and audit verification"></div><p class="caption">CLI: status, explainability, audit</p></div>
+    </div>
+  </section>
+
+  <section id="quickstart">
+    <h2>Quick start</h2>
+    <p class="sub">Runs as root on a Linux VPS (it programs ipset/iptables). Without privilege it still detects and explains — observe-only — and says so.</p>
+    <pre><code>git clone https://github.com/ToTheBlankWorld/NIMBUSA.git
+cd NIMBUSA
+sudo bash scripts/install.sh     # build · install · arm the shield
+nimbusa doctor                   # environment self-check
+nimbusa                          # TUI control center
+
+# always-on headless engine:
+# sudo WITH_SERVICE=1 bash scripts/install.sh
+systemctl status nimbusa-shield
+
+# safe local demo (synthetic telemetry only, never leaves the box):
+nimbusa ddos simulate distributed --confirm-local-test
+nimbusa ddos why
+nimbusa audit verify</code></pre>
+    <div class="grid" style="margin-top:16px">
+      <div class="card"><h3>Observe</h3><p>Webhook alerts (Telegram/Discord/Slack presets), Prometheus metrics on loopback, a read-only web dashboard, fleet incident ingest, and HTML/evidence-bundle exports.</p></div>
+      <div class="card"><h3>Recover &amp; audit</h3><p><code>nimbusa backup</code> / <code>restore</code> with SHA-256 manifests, live config reload, and a hash-chained audit ledger with optional external anchoring.</p></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Security &amp; honest boundary</h2>
+    <div class="two">
+      <div class="card"><h3>Built to be safe to run as root</h3><p>No shell-injection surface (argv exec + strict validation), isolated mitigation state, single-writer locking, owner-only state files, in-tree SHA-256 (no crypto dependency), and CI-enforced clippy, shellcheck, and <code>cargo audit</code>.</p></div>
+      <div class="card warn"><h3>The honest boundary</h3><p>NIMBUSA protects the host, application, proxy, services, and internal traffic. It cannot absorb a flood that saturates the upstream link — for that you need provider scrubbing, which the built-in <code>[upstream]</code> escalation hook is designed to trigger.</p></div>
+    </div>
+  </section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <p><b>NIMBUSA</b> — observe · learn · detect · explain · mitigate · recover · audit</p>
+    <p>Built for SIH1649 · Blockchain &amp; Cybersecurity · <a href="https://github.com/ToTheBlankWorld/NIMBUSA">github.com/ToTheBlankWorld/NIMBUSA</a></p>
+  </div>
+</footer>
+
+</body>
+</html>
