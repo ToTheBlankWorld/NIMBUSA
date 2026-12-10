@@ -56,24 +56,28 @@ pub struct Report {
 
 #[allow(dead_code)]
 impl Report {
-    /// Worst state across everything monitored.
+    /// Application checks only. The firewall-readiness check is infrastructure
+    /// state, not application health: including it made a healthy app read
+    /// DEGRADED whenever the shield was merely not yet armed (or its probe
+    /// was wrong), which blocked surge damping and recovery indefinitely.
+    fn app_checks(&self) -> impl Iterator<Item = &Check> {
+        self.checks.iter().filter(|c| c.kind != Kind::Firewall)
+    }
+    /// Worst application state across everything monitored.
     pub fn overall(&self) -> State {
-        self.checks
-            .iter()
+        self.app_checks()
             .filter(|c| c.state != State::Unknown)
             .map(|c| c.state)
             .max()
             .unwrap_or(State::Unknown)
     }
     pub fn unavailable(&self) -> usize {
-        self.checks
-            .iter()
+        self.app_checks()
             .filter(|c| c.state == State::Unavailable)
             .count()
     }
     pub fn degraded(&self) -> usize {
-        self.checks
-            .iter()
+        self.app_checks()
             .filter(|c| c.state == State::Degraded)
             .count()
     }
@@ -83,8 +87,7 @@ impl Report {
     /// 0.0 (all down) .. 1.0 (all healthy). Feeds the detection signal.
     pub fn score(&self) -> f64 {
         let live: Vec<&Check> = self
-            .checks
-            .iter()
+            .app_checks()
             .filter(|c| c.state != State::Unknown)
             .collect();
         if live.is_empty() {
@@ -179,24 +182,34 @@ pub fn container_check(name: &str, status: &str) -> Check {
     }
 }
 
-/// Is the shield's own enforcement path actually in place? A dashboard that
-/// says "IP filtering ACTIVE" while the ipset is missing would be a lie.
-pub fn firewall_check() -> Check {
-    let sets = run("ipset", &["list", "-n"]);
-    let have_set = sets.lines().any(|l| l.trim() == super::mitigate::DDOS_SET);
-    let rules = run("iptables", &["-S", "INPUT"]);
-    let have_rule = rules.contains(super::mitigate::DDOS_SET);
-    let (state, detail) = match (have_set, have_rule) {
-        (true, true) => (State::Healthy, "ipset + INPUT rule present".to_string()),
+/// Classify firewall readiness from the two facts the probe can establish.
+pub fn firewall_classify(set_present: bool, input_has_jump: bool) -> (State, String) {
+    match (set_present, input_has_jump) {
+        (true, true) => (State::Healthy, "ipset + INPUT jump present".to_string()),
         (true, false) => (
             State::Degraded,
-            "ipset present, INPUT rule missing".to_string(),
+            "ipset present, INPUT jump missing".to_string(),
         ),
         _ => (
             State::Unavailable,
             "shield ipset not installed (run: nimbusa ddos enable)".to_string(),
         ),
-    };
+    }
+}
+
+/// Is the shield's own enforcement path actually in place? A dashboard that
+/// says "IP filtering ACTIVE" while the ipset is missing would be a lie.
+///
+/// INPUT holds only a *jump* to the NIMBUSA-DDOS chain; the ipset name
+/// appears inside that chain, never in INPUT. (This previously searched
+/// INPUT for the ipset name, so it reported DEGRADED forever.)
+pub fn firewall_check() -> Check {
+    let sets = run("ipset", &["list", "-n"]);
+    let have_set = sets.lines().any(|l| l.trim() == super::mitigate::DDOS_SET);
+    let rules = run("iptables", &["-S", "INPUT"]);
+    let jump = format!("-j {}", super::mitigate::CHAIN);
+    let have_rule = rules.contains(&jump);
+    let (state, detail) = firewall_classify(have_set, have_rule);
     Check {
         name: "firewall".into(),
         kind: Kind::Firewall,
@@ -300,6 +313,30 @@ mod tests {
         };
         assert!((r.score() - (1.0 + 0.0 + 0.5 + 1.0) / 4.0).abs() < 1e-9);
         assert_eq!(r.unavailable(), 1);
+    }
+
+    #[test]
+    fn firewall_readiness_never_drags_app_health() {
+        let fw = Check {
+            name: "firewall".into(),
+            kind: Kind::Firewall,
+            state: State::Unavailable,
+            http: 0,
+            latency_ms: 0,
+            detail: "shield ipset not installed".into(),
+        };
+        let r = Report {
+            checks: vec![c("app", State::Healthy), fw],
+            ..Default::default()
+        };
+        assert_eq!(r.overall(), State::Healthy);
+        assert_eq!(r.unavailable(), 0);
+        assert_eq!(r.score(), 1.0);
+        // ...but the firewall check itself is still classified honestly.
+        assert_eq!(firewall_classify(true, true).0, State::Healthy);
+        assert_eq!(firewall_classify(true, false).0, State::Degraded);
+        assert_eq!(firewall_classify(false, true).0, State::Unavailable);
+        assert_eq!(firewall_classify(false, false).0, State::Unavailable);
     }
 
     #[test]
