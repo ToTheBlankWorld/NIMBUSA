@@ -234,6 +234,7 @@ struct App {
     boot: Instant,
     shield: Option<Shield>,
     sim_confirm: Option<Scenario>,
+    cfg_stamp: Option<(u64, u64, u64)>,
 }
 
 impl App {
@@ -270,14 +271,27 @@ impl App {
             boot: Instant::now(),
             shield: None,
             sim_confirm: None,
+            cfg_stamp: None,
         }
     }
     fn new() -> Self {
         let mut a = App::blank();
         let cfg = Config::load().config;
         a.shield = Some(Shield::spawn(cfg));
+        a.cfg_stamp = Config::stamp();
         a.kick();
         a
+    }
+    /// Live-reload the engine config when the file changes on disk.
+    fn poll_config_reload(&mut self) {
+        let cur = Config::stamp();
+        if cur.is_some() && self.cfg_stamp.is_some() && cur != self.cfg_stamp {
+            self.cfg_stamp = cur;
+            if let Some(sh) = &self.shield {
+                sh.command(SC::ReloadConfig(Config::load().config));
+                self.status = "config reloaded".into();
+            }
+        }
     }
     fn kick(&mut self) {
         if self.rx.is_some() {
@@ -365,6 +379,7 @@ fn sh_hour() -> usize {
 fn run_app<B: Backend>(term: &mut Terminal<B>, app: &mut App) -> io::Result<()> {
     loop {
         app.poll_data();
+        app.poll_config_reload();
         term.draw(|f| ui(f, app))?;
         // Shield tab wants a live feel; the rest can idle
         let poll_ms = if !app.ready {
@@ -686,6 +701,10 @@ fn shield_action(app: &mut App, code: KeyCode) {
         KeyCode::Char('R') => {
             sh.command(SC::ForceRecover);
             app.status = "shield: manual recovery — rollback requested".into();
+        }
+        KeyCode::Char('B') => {
+            sh.command(SC::ResetBaseline);
+            app.status = "shield: baseline reset — relearning normal traffic".into();
         }
         KeyCode::Char('x') => {
             sh.command(SC::StopSimulation);
@@ -1009,6 +1028,7 @@ fn ui(f: &mut Frame, app: &mut App) {
             ("e", "enable"),
             ("d", "disable"),
             ("R", "recover"),
+            ("B", "reset baseline"),
             ("h/b/D/c/i/f", "simulate"),
             ("x", "stop sim"),
         ],

@@ -7,6 +7,7 @@
 //! them into one background worker so the TUI render loop never touches any of
 //! this directly.
 pub mod accesslog;
+pub mod alerts;
 pub mod audit;
 pub mod baseline;
 pub mod detect;

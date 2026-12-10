@@ -122,7 +122,7 @@ pub struct IfaceRaw {
 }
 
 /// Derived per-interface live rates.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct IfaceStat {
     pub name: String,
     pub rx_bytes: u64,

@@ -350,6 +350,31 @@ mod tests {
     }
 
     #[test]
+    fn truncations_and_mutations_never_panic() {
+        let samples = [
+            "{\"ClientHost\":\"198.51.100.4\",\"RequestMethod\":\"GET\",\"RequestHost\":\"app.example.com\",\"RequestPath\":\"/api/search?q=x\",\"DownstreamStatus\":200,\"DownstreamContentSize\":512,\"request_User-Agent\":\"curl/8\",\"Duration\":1234567}",
+            "198.51.100.4 - alice [10/Dec/2026:11:00:00 +0000] \"GET /api/search?q=x HTTP/1.1\" 200 512 \"-\" \"curl/8\" 1 \"app\" 12ms",
+        ];
+        for s in samples {
+            for i in 0..=s.len() {
+                let _ = parse_line(&s[..i]); // every truncation prefix
+            }
+            // deterministic pseudo-random byte flips
+            let mut state: u32 = 0x1234_5678;
+            let mut next = move || {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                state
+            };
+            for _ in 0..300 {
+                let mut b = s.as_bytes().to_vec();
+                let i = (next() as usize) % b.len();
+                b[i] = next() as u8;
+                let _ = parse_line(&String::from_utf8_lossy(&b));
+            }
+        }
+    }
+
+    #[test]
     fn rejects_junk_without_panicking() {
         assert!(parse_line("").is_none());
         assert!(parse_line("not a log line at all").is_none());

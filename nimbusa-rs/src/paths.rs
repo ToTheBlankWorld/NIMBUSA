@@ -58,6 +58,19 @@ fn ensure_dirs() {
     }
     let _ = fs::create_dir_all(Path::new(VAR).join("ddos"));
     let _ = fs::create_dir_all(Path::new(VAR).join("audit"));
+    // State dirs hold IPs/timelines/audit hashes: owner-only.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for d in [
+            Path::new(VAR).to_path_buf(),
+            Path::new(VAR).join("ddos"),
+            Path::new(VAR).join("audit"),
+            Path::new(LOG).to_path_buf(),
+        ] {
+            let _ = fs::set_permissions(&d, fs::Permissions::from_mode(0o700));
+        }
+    }
 }
 
 /// Copy `from` -> `to` only when `to` does not exist yet. Returns true if copied.

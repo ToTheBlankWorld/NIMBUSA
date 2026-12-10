@@ -71,6 +71,16 @@ pub struct Config {
     // [traefik]
     pub access_log: String,
     pub traefik_container: String,
+
+    // [alerts]
+    pub alerts_enabled: bool,
+    pub alerts_webhook_url: String,
+    pub alerts_webhook_cmd: String,
+    pub alerts_cooldown_secs: u64,
+
+    // [metrics]
+    pub metrics_enabled: bool,
+    pub metrics_port: u16,
 }
 
 impl Default for Config {
@@ -112,6 +122,14 @@ impl Default for Config {
 
             access_log: "/var/log/traefik/access.log".into(),
             traefik_container: String::new(),
+
+            alerts_enabled: false,
+            alerts_webhook_url: String::new(),
+            alerts_webhook_cmd: String::new(),
+            alerts_cooldown_secs: 300,
+
+            metrics_enabled: false,
+            metrics_port: 9898,
         }
     }
 }
@@ -241,6 +259,18 @@ impl Config {
         if let Some(v) = p.get("traefik.container") {
             c.traefik_container = v.clone();
         }
+
+        flag!("alerts.enabled", alerts_enabled);
+        if let Some(v) = p.get("alerts.webhook_url") {
+            c.alerts_webhook_url = v.clone();
+        }
+        if let Some(v) = p.get("alerts.webhook_cmd") {
+            c.alerts_webhook_cmd = v.clone();
+        }
+        num!("alerts.cooldown_secs", alerts_cooldown_secs, u64);
+
+        flag!("metrics.enabled", metrics_enabled);
+        num!("metrics.port", metrics_port, u16);
 
         w.extend(c.clamp());
         Loaded {
@@ -375,6 +405,18 @@ impl Config {
             20,
             "health.interval_secs must be >= 1 — set to 20"
         );
+        fix!(
+            self.alerts_cooldown_secs > 86400,
+            alerts_cooldown_secs,
+            86400,
+            "alerts.cooldown_secs capped at 86400"
+        );
+        fix!(
+            self.metrics_port == 0,
+            metrics_port,
+            9898,
+            "metrics.port must be >= 1 — set to 9898"
+        );
 
         // thresholds must be strictly increasing, or a score can never land in a band
         let mut t = [
@@ -393,6 +435,15 @@ impl Config {
             w.push("detection score thresholds must be strictly increasing and <= 100 — reset to 30/50/70/85".into());
         }
         w
+    }
+
+    /// (mtime secs, mtime nanos, len) of the config file — the stamp the
+    /// daemon/TUI watch to live-reload config changes.
+    pub fn stamp() -> Option<(u64, u64, u64)> {
+        let m = std::fs::metadata(paths::config_file()).ok()?;
+        let t = m.modified().ok()?;
+        let d = t.duration_since(std::time::UNIX_EPOCH).ok()?;
+        Some((d.as_secs(), d.subsec_nanos() as u64, m.len()))
     }
 
     /// Load from disk; missing file = defaults (and that is not an error).
@@ -455,6 +506,16 @@ impl Config {
             s,
             "[traefik]\naccess_log = \"{}\"\ncontainer = \"{}\"",
             self.access_log, self.traefik_container
+        );
+        let _ = writeln!(
+            s,
+            "\n[alerts]\nenabled = {}\nwebhook_url = \"{}\"\nwebhook_cmd = \"{}\"\ncooldown_secs = {}",
+            self.alerts_enabled, self.alerts_webhook_url, self.alerts_webhook_cmd, self.alerts_cooldown_secs
+        );
+        let _ = writeln!(
+            s,
+            "\n[metrics]\nenabled = {}\nport = {}",
+            self.metrics_enabled, self.metrics_port
         );
         s
     }
@@ -563,6 +624,22 @@ mod tests {
         assert_eq!(l.config.score_elevated, 30);
         assert_eq!(l.config.score_critical, 85);
         assert!(l.warnings.iter().any(|w| w.contains("strictly increasing")));
+    }
+
+    #[test]
+    fn malformed_inputs_never_panic_and_stay_sane() {
+        let samples = [
+            "[ddos]\nenabled = true\nsample_interval_secs = 5\n[detection]\nwindow_seconds = 60\nscore_attack = 70\n",
+            "# comment\n[mitigation]\nblock_ttl_secs = 99999999999999999999\nanchor = \"x",
+            "[]=\n===\n\"unclosed\n\x00\x01 binary",
+        ];
+        for s in samples {
+            for i in 0..=s.len() {
+                let l = Config::parse_toml(&s[..i]);
+                assert!(l.config.sample_interval_secs >= 1);
+                assert!(l.config.block_ttl_secs >= 30);
+            }
+        }
     }
 
     #[test]

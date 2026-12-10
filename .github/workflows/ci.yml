@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (stable + clippy)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Unit tests (lib + bin)
+        working-directory: nimbusa-rs
+        run: cargo test
+      - name: Clippy (warnings denied)
+        working-directory: nimbusa-rs
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Shell scripts
+        run: shellcheck scripts/*.sh
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - name: cargo audit
+        working-directory: nimbusa-rs
+        run: cargo audit
+
+  test-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+      - name: Unit tests
+        working-directory: nimbusa-rs
+        run: cargo test

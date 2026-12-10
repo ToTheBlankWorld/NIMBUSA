@@ -144,8 +144,30 @@ fn is_root() -> bool {
 }
 
 /// Can mitigation actually be enforced on this box right now?
+///
+/// Binary presence is not enough: kernels without ipset/xt modules (some
+/// container/WSL kernels, minimal images) have the tools but every rule
+/// fails. Probe once per process with a throwaway ipset + chain, cleaned
+/// up immediately (and kernel-expired within a minute even if interrupted).
 pub fn capable() -> bool {
-    is_root() && have("ipset") && have("iptables")
+    static P: OnceLock<bool> = OnceLock::new();
+    *P.get_or_init(|| {
+        if !is_root() || !have("ipset") || !have("iptables") {
+            return false;
+        }
+        let set = format!("nimbusa_probe{}", std::process::id() % 100_000);
+        let (created, _) = run_status("ipset", &[
+            "create", &set, "hash:ip", "family", "inet", "timeout", "60", "-exist",
+        ]);
+        let mut ok = created;
+        if ok {
+            let (added, _) = run_status("ipset", &["add", &set, "192.0.2.1", "timeout", "60", "-exist"]);
+            ok = added;
+            let _ = run_status("ipset", &["del", &set, "192.0.2.1"]);
+        }
+        let _ = run_status("ipset", &["destroy", &set]);
+        ok
+    })
 }
 
 fn ipt(args: &[&str]) -> (bool, String) {

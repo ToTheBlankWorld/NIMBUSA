@@ -22,7 +22,9 @@ use crate::util::{epoch, human_bps};
 use std::sync::{Arc, Mutex};
 
 /// The read-only view the UI and CLI consume. Cheap to clone; contains no locks.
-#[derive(Clone)]
+/// Serialized to /run/nimbusa/status.json each tick by the owning engine so
+/// the CLI can read a live daemon's state without spawning its own engine.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[allow(dead_code)] // published UI surface; not every field is read by every consumer
 pub struct ShieldSnapshot {
     pub enabled: bool,
@@ -131,6 +133,7 @@ pub enum Command {
     StopSimulation,
     ForceRecover,
     ReloadConfig(Config),
+    ResetBaseline,
     Shutdown,
 }
 
@@ -148,6 +151,17 @@ pub struct Shield {
     pub tx: std::sync::mpsc::Sender<Command>,
     pub ctx: Arc<Mutex<Context>>,
     done: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Clone for Shield {
+    fn clone(&self) -> Self {
+        Shield {
+            snapshot: self.snapshot.clone(),
+            tx: self.tx.clone(),
+            ctx: self.ctx.clone(),
+            done: self.done.clone(),
+        }
+    }
 }
 
 impl Shield {
@@ -240,6 +254,8 @@ struct Engine {
     cached_enforcing: bool,
     cached_docker_guard: bool,
     last_probe_tick: Option<u64>,
+    last_alerts: std::collections::HashMap<String, u64>,
+    prev_audit_ok: bool,
     last_health: u64,
     health: Report,
     last_baseline_save: u64,
@@ -300,6 +316,33 @@ impl Engine {
         self.lock_file.is_some()
     }
 
+    /// Fire an outbound alert (deduped per kind+incident by cooldown).
+    /// Best-effort: delivery happens on a detached thread.
+    fn fire_alert(&mut self, kind: &str, incident_id: &str, severity: &str, attack: &str, score: u32, detail: &str) {
+        if !self.cfg.alerts_enabled {
+            return;
+        }
+        let key = format!("{kind}:{incident_id}");
+        let now = epoch();
+        if now.saturating_sub(*self.last_alerts.get(&key).unwrap_or(&0)) < self.cfg.alerts_cooldown_secs
+            && self.last_alerts.contains_key(&key)
+        {
+            return;
+        }
+        self.last_alerts.insert(key, now);
+        super::alerts::send(
+            self.cfg.clone(),
+            super::alerts::Alert {
+                kind: kind.into(),
+                incident_id: incident_id.into(),
+                severity: severity.into(),
+                attack: attack.into(),
+                score,
+                detail: detail.into(),
+            },
+        );
+    }
+
     fn new(
         cfg: Config,
         snap: Arc<Mutex<ShieldSnapshot>>,
@@ -337,6 +380,8 @@ impl Engine {
             cached_enforcing: false,
             cached_docker_guard: false,
             last_probe_tick: None,
+            last_alerts: std::collections::HashMap::new(),
+            prev_audit_ok: true,
             last_health: 0,
             health: Report::default(),
             last_baseline_save: 0,
@@ -453,6 +498,7 @@ impl Engine {
                         inc.note("MANUAL_RECOVER", "operator forced rollback", &h);
                     }
                     self.finalize_incident();
+                    self.fire_alert("MANUAL_RECOVER", &id, "NORMAL", "", 0, &summarize(&o));
                     self.note(format!("manual recovery — {}", summarize(&o)));
                 } else {
                     self.note("manual recovery ignored: another engine owns the state files".into());
@@ -460,8 +506,28 @@ impl Engine {
                 self.recovery = Machine::default();
             }
             Command::ReloadConfig(cfg) => {
+                if cfg.access_log != self.cfg.access_log {
+                    self.tailer = Tailer::new(&cfg.access_log);
+                    self.tailer.seek_to_end();
+                }
                 self.cfg = cfg;
                 self.note("configuration reloaded".into());
+            }
+            Command::ResetBaseline => {
+                if self.writable() {
+                    self.baseline = Baseline::default();
+                    self.baseline.save();
+                    self.auditor.record(
+                        "BASELINE",
+                        "-",
+                        "NORMAL",
+                        "reset",
+                        "operator reset the learned baseline — relearn required before scoring",
+                    );
+                    self.note("baseline reset — relearning normal traffic".into());
+                } else {
+                    self.note("baseline reset ignored: another engine owns the state files".into());
+                }
             }
             Command::Shutdown => {}
         }
@@ -693,6 +759,14 @@ impl Engine {
             a.score,
             a.confidence.as_str()
         ));
+        self.fire_alert(
+            "DETECTION",
+            &id,
+            a.threat.as_str(),
+            a.attack.as_str(),
+            a.score,
+            &detail,
+        );
         self.current = Some(inc);
     }
 
@@ -759,6 +833,14 @@ impl Engine {
                 inc.downtime_secs,
                 inc.availability_pct()
             ));
+            self.fire_alert(
+                "RECOVERY",
+                &inc.id,
+                "NORMAL",
+                inc.attack.as_str(),
+                inc.peak_score,
+                &detail,
+            );
             self.store.incidents.push(inc);
             if self.writable() {
                 incident::save(&mut self.store);
@@ -784,6 +866,17 @@ impl Engine {
             self.verify_cache = Some(v);
         }
         let v = self.verify_cache.clone().unwrap_or_default();
+        if !v.ok && self.prev_audit_ok {
+            self.fire_alert(
+                "AUDIT_TAMPER",
+                "-",
+                "CRITICAL",
+                "",
+                0,
+                &format!("audit chain verification failed: {}", v.reason),
+            );
+        }
+        self.prev_audit_ok = v.ok;
         if self.last_probe_tick.is_none_or(|t| self.tick_n.saturating_sub(t) >= 6) {
             self.last_probe_tick = Some(self.tick_n);
             self.cached_enforcing = self.mitigator.enforcing();
@@ -864,6 +957,13 @@ impl Engine {
             state_locked: !self.writable(),
             assessment: a.clone(),
         };
+        if self.writable() {
+            // Live status snapshot for the CLI/supervisors (atomic replace).
+            if let Ok(s) = serde_json::to_string(&snap) {
+                let p = std::path::Path::new(&crate::paths::RUN).join("status.json");
+                let _ = crate::util::write_atomic(&p, &s);
+            }
+        }
         *self.snap.lock().unwrap_or_else(|e| e.into_inner()) = snap;
     }
 }

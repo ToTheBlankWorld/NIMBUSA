@@ -482,6 +482,27 @@ mod tests {
     }
 
     #[test]
+    fn mutated_chain_bytes_never_panic() {
+        let p = tmp("mutate");
+        let mut s = Auditor::open(true, "");
+        // Point the auditor at the temp file instead of the default path.
+        s.local = LocalHashChainSink::open(p.clone());
+        s.record("DETECTION", "INC", "ATTACK", "open", "detail");
+        s.record("MITIGATION", "INC", "CRITICAL", "L5", "applied stuff");
+        let body = std::fs::read_to_string(&p).unwrap();
+        let mut state: u32 = 99;
+        for _ in 0..200 {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let mut b = body.as_bytes().to_vec();
+            let i = (state as usize) % b.len();
+            b[i] = (state >> 8) as u8;
+            std::fs::write(&p, &b).unwrap();
+            let _ = verify_path(&p); // must report, never panic
+        }
+        let _ = std::fs::remove_dir_all(p.parent().unwrap());
+    }
+
+    #[test]
     fn empty_chain_verifies() {
         let p = tmp("empty");
         let v = verify_path(&p);

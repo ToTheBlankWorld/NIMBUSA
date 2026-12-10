@@ -318,6 +318,12 @@ pub fn write_atomic(path: &std::path::Path, data: &str) -> std::io::Result<()> {
     let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = path.with_extension(format!("tmp{}.{}", std::process::id(), n));
     std::fs::write(&tmp, data)?;
+    // State files hold IPs/timelines: owner-only regardless of umask.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
     std::fs::rename(&tmp, path)
 }
 

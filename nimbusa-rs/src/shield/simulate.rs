@@ -16,7 +16,7 @@ use super::accesslog::Req;
 use super::telemetry::Sample;
 use crate::util::epoch;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Scenario {
     HttpFlood,
     Distributed,

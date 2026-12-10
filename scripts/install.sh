@@ -23,7 +23,9 @@ echo "==> building NIMBUSA (release)"
 ( cd "$SRC" && "$CARGO" build --release >/dev/null )
 
 echo "==> directories"
-install -d -m 0755 /etc/nimbusa /var/lib/nimbusa /var/lib/nimbusa/ddos /var/lib/nimbusa/audit /var/log/nimbusa "$LIBDIR"
+install -d -m 0750 /etc/nimbusa
+install -d -m 0700 /var/lib/nimbusa /var/lib/nimbusa/ddos /var/lib/nimbusa/audit /var/log/nimbusa
+install -d -m 0755 "$LIBDIR"
 
 echo "==> firewall helper -> $LIBDIR"
 install -m 0755 "$REPO/scripts/nimbusa-firewall.sh" "$LIBDIR/nimbusa-firewall.sh"

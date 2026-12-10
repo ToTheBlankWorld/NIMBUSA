@@ -1,0 +1,32 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+      - name: Test before packaging
+        working-directory: nimbusa-rs
+        run: cargo test --lib
+      - name: Build release binary
+        working-directory: nimbusa-rs
+        run: cargo build --release
+      - name: Package + checksums
+        working-directory: nimbusa-rs
+        run: |
+          cp target/release/nimbusa nimbusa-linux-x86_64
+          sha256sum nimbusa-linux-x86_64 > SHA256SUMS
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            nimbusa-rs/nimbusa-linux-x86_64
+            nimbusa-rs/SHA256SUMS

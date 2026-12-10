@@ -41,7 +41,8 @@ NIMBUSA SHIELD (ddos)\n\
   ddos why                  full explainable breakdown of the current score\n\
   ddos incidents [--json]   recorded incidents\n\
   ddos incident <id>        one incident report\n\
-  ddos baseline             learned normal traffic\n\
+  ddos baseline [reset]     learned normal traffic (reset relearns from scratch)
+  alerts test               send a test alert webhook\n\
   ddos policy               detection thresholds + mitigation policy\n\
   ddos mitigation           active automatic firewall rules\n\
   ddos recover              force rollback of automatic rules now\n\
@@ -77,7 +78,30 @@ USER MANAGEMENT\n\
 /// result. Used by the CLI so it reflects the real detector without needing
 /// the daemon to already run. (The first tick is immediate but has a zero
 /// sample delta; the second, one interval later, carries real rates.)
+/// Fresh daemon/TUI status snapshot published by the owning engine, if any.
+/// Lets one-shot CLI commands read live state instead of spawning a rival
+/// engine (which would be lock-out observe-only anyway).
+fn status_file_snapshot(cfg: &Config) -> Option<engine::ShieldSnapshot> {
+    let p = std::path::Path::new(&paths::RUN).join("status.json");
+    let m = std::fs::metadata(&p).ok()?;
+    let modified = m.modified().ok()?;
+    let age = epoch().saturating_sub(
+        modified
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_secs(),
+    );
+    if age > cfg.sample_interval_secs * 3 + 10 {
+        return None;
+    }
+    let s = std::fs::read_to_string(p).ok()?;
+    serde_json::from_str(&s).ok()
+}
+
 fn quick_snapshot(cfg: &Config) -> engine::ShieldSnapshot {
+    if let Some(s) = status_file_snapshot(cfg) {
+        return s;
+    }
     let shield = Shield::spawn(cfg.clone());
     let (svcs, doms) = docker_snapshot();
     let hour: usize = sh("date +%H").parse().unwrap_or(12);
@@ -249,6 +273,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
         }
 
         "ddos" => return ddos(&args[1..], &cfg),
+        "alerts" => return alerts_cmd(&args[1..], &cfg),
         "audit" => return audit_cmd(&args[1..]),
         "config" => return config_cmd(&args[1..], &loaded.warnings),
 
@@ -378,11 +403,50 @@ fn ddos(args: &[String], cfg: &Config) -> io::Result<()> {
         "incident" if args.len() > 1 => {
             let store = crate::shield::incident::load();
             match store.incidents.iter().find(|i| i.id == args[1]) {
-                Some(i) => print_incident(i),
+                Some(i) => {
+                    if has_flag(args, "--html") {
+                        let html = html_report(i);
+                        match args.iter().skip(2).find(|a| !a.starts_with("--")) {
+                            Some(path) => {
+                                std::fs::write(path, &html)?;
+                                println!("HTML report written to {}", path);
+                            }
+                            None => print!("{html}"),
+                        }
+                    } else {
+                        print_incident(i);
+                    }
+                }
                 None => println!("no such incident: {}", args[1]),
             }
         }
         "baseline" => {
+            if args.get(1).map(|s| s.as_str()) == Some("reset") {
+                // Through a real engine so a running daemon/TUI cannot just
+                // re-save its in-memory baseline over the reset.
+                let shield = Shield::spawn(cfg.clone());
+                shield.command(SC::ResetBaseline);
+                let start = std::time::Instant::now();
+                let mut done = false;
+                while start.elapsed() < std::time::Duration::from_secs(6) {
+                    let s = shield.read();
+                    if s.state_locked {
+                        println!("baseline reset ignored: another shield engine owns the state files");
+                        done = true;
+                        break;
+                    }
+                    if s.uptime_ticks >= 1 && s.baseline.samples == 0 {
+                        done = true;
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+                shield.shutdown_and_wait(std::time::Duration::from_secs(5));
+                if done && !shield.read().state_locked {
+                    println!("baseline reset — shield relearning normal traffic (scoring resumes when warm)");
+                }
+                return Ok(());
+            }
             let b = crate::shield::baseline::Baseline::load();
             println!("NIMBUSA SHIELD baseline (samples: {})", b.samples);
             println!("  request rate   {:.2} req/s  ± {:.2}", b.rps.mean, b.rps.sd());
@@ -413,6 +477,8 @@ fn ddos(args: &[String], cfg: &Config) -> io::Result<()> {
             println!("  conn limit           {} per source", cfg.connlimit);
             println!("  recovery             {} healthy samples, {} s cooldown", cfg.recovery_healthy_samples, cfg.cooldown_secs);
             println!("  audit                {}", if cfg.audit_enabled { "ENABLED (hash chain)" } else { "disabled" });
+            println!("  alerts               {} (cooldown {}s)", if cfg.alerts_enabled { "ENABLED" } else { "disabled" }, cfg.alerts_cooldown_secs);
+            println!("  metrics              {} (127.0.0.1:{})", if cfg.metrics_enabled { "ENABLED" } else { "disabled" }, cfg.metrics_port);
         }
         "mitigation" => {
             let store = crate::shield::mitigate::load_store();
@@ -499,15 +565,52 @@ fn ddos(args: &[String], cfg: &Config) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+static SIGHUP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(unix)]
+extern "C" fn on_sighup(_sig: i32) {
+    SIGHUP.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
 /// Headless engine (systemd `nimbusa-shield.service`). Runs the full pipeline
-/// forever, refreshing the docker/traefik context every few seconds. It shares
-/// /var/lib/nimbusa state with the interactive tool, so `nimbusa ddos status`
-/// reflects this process. Never exits on its own; never disables the firewall.
+/// forever, refreshing the docker/traefik context every few seconds. It owns
+/// the shared /var/lib/nimbusa state (single-writer lock); CLI/TUI engines
+/// beside it observe only. Config edits reload live (file mtime watch +
+/// SIGHUP). Never exits on its own; never disables the firewall.
 fn daemon(cfg: &Config) -> io::Result<()> {
     println!("NIMBUSA SHIELD daemon starting — {}", now_str());
+    #[cfg(unix)]
+    unsafe {
+        libc::signal(libc::SIGHUP, on_sighup as libc::sighandler_t);
+    }
     let shield = Shield::spawn(cfg.clone());
+    if cfg.metrics_enabled {
+        let sh2 = shield.clone();
+        let port = cfg.metrics_port;
+        std::thread::spawn(move || serve_metrics(sh2, port));
+    }
+    let mut interval = cfg.sample_interval_secs.max(1);
+    let mut stamp = Config::stamp();
     let mut last_ctx = 0u64;
     loop {
+        // sleep in 1s chunks so config reloads are picked up promptly
+        let mut slept = 0u64;
+        while slept < interval {
+            slept += 1;
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            #[cfg(unix)]
+            let hup = SIGHUP.swap(false, std::sync::atomic::Ordering::SeqCst);
+            #[cfg(not(unix))]
+            let hup = false;
+            let cur = Config::stamp();
+            if hup || (cur.is_some() && stamp.is_some() && cur != stamp) {
+                let fresh = Config::load().config;
+                interval = fresh.sample_interval_secs.max(1);
+                stamp = cur;
+                shield.command(SC::ReloadConfig(fresh));
+                println!("config reloaded — {}", now_str());
+            }
+        }
         let now = epoch();
         // refresh docker/traefik context at most every 15 s (it forks docker)
         if now.saturating_sub(last_ctx) >= 15 {
@@ -522,9 +625,6 @@ fn daemon(cfg: &Config) -> io::Result<()> {
             );
             last_ctx = now;
         }
-        std::thread::sleep(std::time::Duration::from_secs(
-            cfg.sample_interval_secs.max(1),
-        ));
     }
 }
 
@@ -735,6 +835,20 @@ fn config_cmd(args: &[String], warnings: &[String]) -> io::Result<()> {
                     println!("  - {}", w);
                 }
             }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if let Ok(m) = std::fs::metadata(&path) {
+                    if m.mode() & 0o022 != 0 {
+                        println!(
+                            "⚠ {} is group/world-writable (mode {:o}) — audit.anchor_cmd runs via sh as root; chmod 0640 {}",
+                            path.display(),
+                            m.mode() & 0o777,
+                            path.display()
+                        );
+                    }
+                }
+            }
         }
         "show" => print!("{}", config::Config::load().config.to_toml()),
         "init" => {
@@ -801,4 +915,232 @@ fn top_json(a: &crate::shield::detect::Assessment) -> String {
         "suspects": a.suspects,
     })
     .to_string()
+}
+
+fn alerts_cmd(args: &[String], cfg: &Config) -> io::Result<()> {
+    match args.first().map(|s| s.as_str()).unwrap_or("test") {
+        "test" => {
+            let a = crate::shield::alerts::Alert {
+                kind: "TEST".into(),
+                incident_id: "-".into(),
+                severity: "NORMAL".into(),
+                attack: "NONE".into(),
+                score: 0,
+                detail: "NIMBUSA alert delivery test".into(),
+            };
+            match crate::shield::alerts::send_blocking(cfg, &a) {
+                Ok(m) => println!("✓ {m}"),
+                Err(e) => {
+                    println!("✗ alert test failed: {e}");
+                    std::process::exit(2);
+                }
+            }
+        }
+        _ => println!("nimbusa alerts: test"),
+    }
+    Ok(())
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+/// Self-contained HTML incident report (inline CSS, no external assets).
+fn html_report(i: &crate::shield::incident::Incident) -> String {
+    let e = html_escape;
+    let mut sig_rows = String::new();
+    for s in &i.signals {
+        let pct = if s.weight > 0 {
+            (s.points * 100 / s.weight).min(100)
+        } else {
+            0
+        };
+        sig_rows.push_str(&format!(
+            "<tr><td>{}</td><td>{}/{} (+{})</td><td><div class=\"bar\"><i style=\"width:{}%\"></i></div></td><td>{}</td></tr>\n",
+            e(&s.label),
+            s.points,
+            s.weight,
+            s.points,
+            pct,
+            e(&s.evidence)
+        ));
+    }
+    let mut tl_rows = String::new();
+    for ev in &i.timeline {
+        tl_rows.push_str(&format!(
+            "<tr><td>{}</td><td>{}</td><td>{}</td></tr>\n",
+            e(&ev.time),
+            e(&ev.kind),
+            e(&ev.detail)
+        ));
+    }
+    let mit = if i.mitigations.is_empty() {
+        "<li>none</li>".to_string()
+    } else {
+        i.mitigations
+            .iter()
+            .map(|m| format!("<li>{}</li>", e(m)))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let reasons = i
+        .reasons
+        .iter()
+        .map(|r| format!("<li>{}</li>", e(r)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\n<title>{} — NIMBUSA incident report</title>\n\
+<style>body{{font-family:system-ui,sans-serif;background:#0e0a09;color:#f2ddc0;margin:2rem}}table{{border-collapse:collapse;margin:1rem 0}}td,th{{border:1px solid #554;padding:.35rem .6rem;text-align:left}}th{{color:#ffd9a0}}.bar{{background:#332;width:180px;height:.8rem}}.bar i{{display:block;height:100%;background:#ff5c3c}}code{{color:#8fd3ff}}</style></head><body>\n\
+<h1>NIMBUSA SHIELD incident {}</h1>\n\
+<p>attack <b>{}</b> · severity {} (peak {}) · confidence {} {}</p>\n\
+<table>\n\
+<tr><th>started</th><td>{}</td><td>ended</td><td>{}</td></tr>\n\
+<tr><th>duration</th><td>{}</td><td>downtime</td><td>{}s ({:.3}% availability)</td></tr>\n\
+<tr><th>detection</th><td>{}s</td><td>mitigation</td><td>{}s</td></tr>\n\
+<tr><th>recovery</th><td>{}s</td><td>peak req/s</td><td>{:.0}</td></tr>\n\
+<tr><th>sources</th><td>{} ({} networks)</td><td>blocked</td><td>{}</td></tr>\n\
+<tr><th>target</th><td>{} {}</td><td>audit hash</td><td><code>{}</code></td></tr>\n\
+</table>\n<h2>Why detected</h2><ul>{}</ul>\n\
+<h2>Signals</h2><table><tr><th>signal</th><th>points</th><th></th><th>evidence</th></tr>{}</table>\n\
+<h2>Mitigation</h2><ul>{}</ul>\n\
+<h2>Timeline</h2><table><tr><th>time</th><th>kind</th><th>detail</th></tr>{}</table>\n\
+<p><small>Generated by NIMBUSA · {} · audit head {} · verify with nimbusa audit verify</small></p>\n\
+</body></html>\n",
+        e(&i.id),
+        e(&i.id),
+        e(i.attack.as_str()),
+        e(i.severity.as_str()),
+        i.peak_score,
+        e(&i.confidence),
+        if i.simulated { "(SIMULATION — synthetic telemetry)" } else { "" },
+        e(&i.started_time),
+        e(&i.ended_time),
+        crate::util::dur_str(i.duration_secs),
+        i.downtime_secs,
+        i.availability_pct(),
+        i.detection_secs,
+        i.mitigation_secs,
+        i.recovery_secs,
+        i.peak_rps,
+        i.source_count,
+        i.network_count,
+        i.blocked_sources,
+        e(&i.target_domain),
+        e(&i.target_endpoint),
+        e(&i.audit_hash),
+        reasons,
+        sig_rows,
+        mit,
+        tl_rows,
+        e(&i.started_time),
+        e(&i.audit_hash),
+    )
+}
+
+/// Prometheus text exposition for the current snapshot.
+fn format_metrics(s: &engine::ShieldSnapshot) -> String {
+    let a = &s.assessment;
+    let label = |v: &str| -> String {
+        v.chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == ' ' || c == '_' { c } else { '-' })
+            .collect()
+    };
+    format!(
+        "# HELP nimbusa_ddos_score Current DDoS risk score (0-100)\n# TYPE nimbusa_ddos_score gauge\nnimbusa_ddos_score {score}\n\
+# HELP nimbusa_ddos_rps Requests per second\n# TYPE nimbusa_ddos_rps gauge\nnimbusa_ddos_rps {rps}\n\
+# HELP nimbusa_ddos_rx_bps Inbound bits per second\n# TYPE nimbusa_ddos_rx_bps gauge\nnimbusa_ddos_rx_bps {rx}\n\
+# HELP nimbusa_ddos_established Established connections\n# TYPE nimbusa_ddos_established gauge\nnimbusa_ddos_established {est}\n\
+# HELP nimbusa_ddos_blocked_sources Sources currently blocked by SHIELD\n# TYPE nimbusa_ddos_blocked_sources gauge\nnimbusa_ddos_blocked_sources {blocked}\n\
+# HELP nimbusa_ddos_active_rules Active automatic mitigation rules\n# TYPE nimbusa_ddos_active_rules gauge\nnimbusa_ddos_active_rules {rules}\n\
+# HELP nimbusa_ddos_baseline_warm 1 when the baseline is warm\n# TYPE nimbusa_ddos_baseline_warm gauge\nnimbusa_ddos_baseline_warm {warm}\n\
+# HELP nimbusa_ddos_audit_verified 1 when the audit chain verifies\n# TYPE nimbusa_ddos_audit_verified gauge\nnimbusa_ddos_audit_verified {audit}\n\
+# HELP nimbusa_ddos_incident_open 1 while an incident is open\n# TYPE nimbusa_ddos_incident_open gauge\nnimbusa_ddos_incident_open {open}\n\
+# HELP nimbusa_ddos_threat Threat band indicator (1 = current)\n# TYPE nimbusa_ddos_threat gauge\nnimbusa_ddos_threat{{level=\"{threat}\"}} 1\n\
+# HELP nimbusa_ddos_attack Attack classification indicator (1 = current)\n# TYPE nimbusa_ddos_attack gauge\nnimbusa_ddos_attack{{type=\"{attack}\"}} 1\n\
+# HELP nimbusa_ddos_uptime_ticks Engine ticks since start\n# TYPE nimbusa_ddos_uptime_ticks counter\nnimbusa_ddos_uptime_ticks {up}\n",
+        score = a.score,
+        rps = a.metrics.rps,
+        rx = a.metrics.rx_bps,
+        est = a.metrics.established,
+        blocked = s.blocked_sources,
+        rules = s.active_rules,
+        warm = s.baseline_warm as u8,
+        audit = s.audit_verified as u8,
+        open = s.current_incident.is_some() as u8,
+        threat = label(a.threat.as_str()),
+        attack = label(a.attack.as_str()),
+        up = s.uptime_ticks,
+    )
+}
+
+/// Loopback-only metrics HTTP server (Prometheus scrape target). Minimal
+/// HTTP/1.1: GET /metrics and GET /healthz, one request per connection.
+fn serve_metrics(shield: Shield, port: u16) {
+    use std::io::{Read as _, Write as _};
+    let listener = match std::net::TcpListener::bind(("127.0.0.1", port)) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("nimbusa metrics: cannot bind 127.0.0.1:{port}: {e}");
+            return;
+        }
+    };
+    println!("metrics listening on 127.0.0.1:{port} (/metrics, /healthz)");
+    for stream in listener.incoming() {
+        let mut stream = match stream {
+            Ok(s) => s,
+            Err(_) => continue,
+        };
+        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+        let mut buf = [0u8; 4096];
+        let n = stream.read(&mut buf).unwrap_or(0);
+        let req = String::from_utf8_lossy(&buf[..n]).to_string();
+        let first = req.lines().next().unwrap_or("");
+        let (code, body) = if first.contains("GET /healthz") {
+            (200, "ok\n".to_string())
+        } else if first.contains("GET /metrics") {
+            (200, format_metrics(&shield.read()))
+        } else {
+            (404, "not found\n".to_string())
+        };
+        let resp = format!(
+            "HTTP/1.1 {code} OK\r\nContent-Type: text/plain; version=0.0.4\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = stream.write_all(resp.as_bytes());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn html_escapes_attacker_controlled_text() {
+        assert_eq!(html_escape("<a href=\"x\">&'"), "&lt;a href=&quot;x&quot;&gt;&amp;&#39;");
+        let mut i = crate::shield::incident::Incident::open_new(
+            "INC-1".into(),
+            &crate::shield::detect::Assessment::default(),
+            false,
+        );
+        i.reasons = vec!["<script>alert(1)</script>".into()];
+        let h = html_report(&i);
+        assert!(h.contains("&lt;script&gt;"));
+        assert!(!h.contains("<script>alert"));
+        assert!(h.contains("INC-1"));
+    }
+
+    #[test]
+    fn metrics_exposition_shape() {
+        let s = engine::ShieldSnapshot::default();
+        let m = format_metrics(&s);
+        assert!(m.contains("nimbusa_ddos_score 0"));
+        assert!(m.contains("nimbusa_ddos_threat{level=\"NORMAL\"} 1"));
+        assert!(m.contains("# TYPE nimbusa_ddos_rps gauge"));
+    }
 }
