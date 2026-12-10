@@ -26,6 +26,10 @@ pub const DDOS_SET: &str = "nimbusa_ddos";
 pub const DDOS_NET_SET: &str = "nimbusa_ddos_net";
 /// The chain that holds every automatic rule. Nothing else writes to it.
 pub const CHAIN: &str = "NIMBUSA-DDOS";
+/// IPv6 mirrors: same layout over ip6tables + inet6 ipsets.
+pub const DDOS6_SET: &str = "nimbusa_ddos6";
+pub const DDOS6_NET_SET: &str = "nimbusa_ddos6_net";
+pub const CHAIN6: &str = "NIMBUSA-DDOS6";
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize, Deserialize)]
 pub enum Level {
@@ -174,6 +178,64 @@ fn ipt(args: &[&str]) -> (bool, String) {
     run_status("iptables", args)
 }
 
+fn ipt6(args: &[&str]) -> (bool, String) {
+    run_status("ip6tables", args)
+}
+
+/// IPv6 mitigation probe (throwaway inet6 set + chain, cleaned up).
+/// Independent of the IPv4 probe: plenty of kernels have one family only.
+pub fn v6_capable() -> bool {
+    static P: OnceLock<bool> = OnceLock::new();
+    *P.get_or_init(|| {
+        if !is_root() || !have("ipset") || !have("ip6tables") {
+            return false;
+        }
+        let set = format!("nimbusa6probe{}", std::process::id() % 100_000);
+        let chain = format!("NIMBUSA6PROBE{}", std::process::id() % 100_000);
+        let (created, _) = run_status("ipset", &[
+            "create", &set, "hash:ip", "family", "inet6", "timeout", "60", "-exist",
+        ]);
+        let mut ok = created;
+        if ok {
+            let (added, _) =
+                run_status("ipset", &["add", &set, "2001:db8::1", "timeout", "60", "-exist"]);
+            ok = added;
+            let _ = run_status("ipset", &["del", &set, "2001:db8::1"]);
+        }
+        let _ = run_status("ipset", &["destroy", &set]);
+        if ok {
+            let (made, _) = ipt6(&["-N", &chain]);
+            ok = made;
+            if made {
+                let _ = ipt6(&["-X", &chain]);
+            }
+        }
+        ok
+    })
+}
+
+/// Is `ip` inside the IPv6 CIDR `net` ("2001:db8::/32" or bare addr = /128)?
+fn ip_in_v6_net(ip: &str, net: &str) -> bool {
+    let (addr_s, prefix) = match net.split_once('/') {
+        Some((a, p)) => (a, p.parse::<u32>().unwrap_or(128)),
+        None => (net, 128),
+    };
+    let (Ok(ipv), Ok(netv)) = (
+        ip.parse::<std::net::Ipv6Addr>(),
+        addr_s.parse::<std::net::Ipv6Addr>(),
+    ) else {
+        return false;
+    };
+    if prefix > 128 {
+        return false;
+    }
+    let (a, b) = (u128::from(ipv), u128::from(netv));
+    if prefix == 0 {
+        return true;
+    }
+    (a >> (128 - prefix)) == (b >> (128 - prefix))
+}
+
 /// Addresses that must never be auto-blocked, whatever the score says.
 /// The operator's own SSH source is in here for the same reason the whitelist
 /// is: a DDoS response that locks the operator out of the box has made the
@@ -198,16 +260,22 @@ pub fn protected_addresses() -> Vec<String> {
 
 /// Whitelist / self-protection check. Returns Some(reason) when the address
 /// must be left alone.
-pub fn refuse_reason(ip: &str, protected: &[String]) -> Option<String> {
-    // IPv6 sources are detected and scored, but automatic blocking is
-    // IPv4-only today (inet ipsets/iptables): refuse honestly, never
-    // silently pretend a v6 rule was installed.
+pub fn refuse_reason(ip: &str, protected: &[String], allow_v6: bool) -> Option<String> {
     let bare = ip.split('/').next().unwrap_or(ip);
     if crate::util::valid_ip6(bare).is_some() {
-        return Some(format!(
-            "MITIGATION_SKIPPED_IPV6 {} (detection-only; blocking is IPv4-only)",
-            ip
-        ));
+        if !allow_v6 {
+            return Some(format!(
+                "MITIGATION_SKIPPED_IPV6 {} (ip6tables/ipset inet6 unavailable on this host)",
+                ip
+            ));
+        }
+        if protected.iter().any(|w| w == ip || ip_in_v6_net(bare, w)) {
+            return Some(format!("MITIGATION_SKIPPED_WHITELIST {}", ip));
+        }
+        if crate::util::is_private(bare) {
+            return Some(format!("MITIGATION_SKIPPED_PRIVATE {}", ip));
+        }
+        return None;
     }
     if !valid_ip_or_cidr(ip) {
         return Some(format!("MITIGATION_SKIPPED_INVALID target '{}'", ip));
@@ -231,6 +299,8 @@ pub fn refuse_reason(ip: &str, protected: &[String]) -> Option<String> {
 pub struct Mitigator {
     pub store: RuleStore,
     pub capable: bool,
+    /// IPv6 enforcement available (probed independently of `capable`).
+    pub v6_capable: bool,
     /// Set once the chain and ipsets exist.
     pub installed: bool,
 }
@@ -246,6 +316,7 @@ impl Mitigator {
         Mitigator {
             store: load_store(),
             capable: capable(),
+            v6_capable: v6_capable(),
             installed: false,
         }
     }
@@ -316,6 +387,55 @@ impl Mitigator {
             o.applied
                 .push(format!("{} + {} ready", DDOS_SET, DDOS_NET_SET));
         }
+        // IPv6 mirror (independent): inet6 sets + ip6tables chain/hooks.
+        // Failures here are reported but never un-install the IPv4 path.
+        if self.v6_capable {
+            let v6_failed_before = o.failed.len();
+            for (set, kind) in [(DDOS6_SET, "hash:ip"), (DDOS6_NET_SET, "hash:net")] {
+                let (ok, err) = run_status(
+                    "ipset",
+                    &[
+                        "create", set, kind, "family", "inet6", "timeout", "300", "hashsize",
+                        "4096", "maxelem", "65536", "-exist",
+                    ],
+                );
+                if !ok {
+                    o.failed.push(format!("ipset create {}: {}", set, err));
+                }
+            }
+            let _ = ipt6(&["-N", CHAIN6]);
+            for parent in ["INPUT", "DOCKER-USER"] {
+                if !ipt6(&["-L", parent, "-n"]).0 {
+                    continue;
+                }
+                if !ipt6(&["-C", parent, "-j", CHAIN6]).0 {
+                    let (ok, err) = ipt6(&["-I", parent, "1", "-j", CHAIN6]);
+                    if ok {
+                        o.applied.push(format!("{} -> {}", parent, CHAIN6));
+                    } else {
+                        o.failed.push(format!("hook6 {}: {}", parent, err));
+                    }
+                }
+            }
+            for set in [DDOS6_SET, DDOS6_NET_SET] {
+                let spec = ["-m", "set", "--match-set", set, "src", "-j", "DROP"];
+                let mut check: Vec<&str> = vec!["-C", CHAIN6];
+                check.extend_from_slice(&spec);
+                if ipt6(&check).0 {
+                    continue;
+                }
+                let mut add: Vec<&str> = vec!["-A", CHAIN6];
+                add.extend_from_slice(&spec);
+                let (ok, err) = ipt6(&add);
+                if !ok {
+                    o.failed.push(format!("drop rule6 for {}: {}", set, err));
+                }
+            }
+            if o.failed.len() == v6_failed_before {
+                o.applied
+                    .push(format!("{} + {} ready (IPv6)", DDOS6_SET, DDOS6_NET_SET));
+            }
+        }
         o
     }
 
@@ -347,7 +467,7 @@ impl Mitigator {
         ttl: u64,
         protected: &[String],
     ) -> Result<(), String> {
-        if let Some(r) = refuse_reason(ip, protected) {
+        if let Some(r) = refuse_reason(ip, protected, self.v6_capable) {
             return Err(r);
         }
         if self
@@ -364,8 +484,9 @@ impl Mitigator {
         let mut applied = false;
         if self.capable {
             let ttl_s = ttl.to_string();
+            let set = if ip.contains(':') { DDOS6_SET } else { DDOS_SET };
             let (ok, err) =
-                run_status("ipset", &["add", DDOS_SET, ip, "timeout", &ttl_s, "-exist"]);
+                run_status("ipset", &["add", set, ip, "timeout", &ttl_s, "-exist"]);
             if !ok {
                 return Err(format!("ipset add {}: {}", ip, err));
             }
@@ -393,32 +514,55 @@ impl Mitigator {
         ttl: u64,
         protected: &[String],
     ) -> Result<(), String> {
-        if net.contains(':') {
-            return Err(format!(
-                "MITIGATION_SKIPPED_IPV6 network {} (detection-only; blocking is IPv4-only)",
-                net
-            ));
-        }
-        if !valid_ip_or_cidr(net) {
-            return Err(format!("MITIGATION_SKIPPED_INVALID network '{}'", net));
-        }
-        // never take out a network that contains a protected address
-        for p in protected {
-            let base = p.split('/').next().unwrap_or(p);
-            if crate::util::slash24(base) == net {
+        let is_v6 = net.contains(':');
+        let set = if is_v6 {
+            if !self.v6_capable {
                 return Err(format!(
-                    "MITIGATION_SKIPPED_WHITELIST {} contains protected {}",
-                    net, p
+                    "MITIGATION_SKIPPED_IPV6 network {} (ip6tables/ipset inet6 unavailable)",
+                    net
                 ));
             }
-        }
+            let (addr, prefix_ok) = match net.split_once('/') {
+                Some((a, p)) => (a, p.parse::<u32>().map(|n| n <= 128).unwrap_or(false)),
+                None => (net, true),
+            };
+            if crate::util::valid_ip6(addr).is_none() || !prefix_ok {
+                return Err(format!("MITIGATION_SKIPPED_INVALID network '{}'", net));
+            }
+            // never take out a network containing a protected v6 address
+            for p in protected {
+                let base = p.split('/').next().unwrap_or(p);
+                if base.contains(':') && ip_in_v6_net(base, net) {
+                    return Err(format!(
+                        "MITIGATION_SKIPPED_WHITELIST {} contains protected {}",
+                        net, p
+                    ));
+                }
+            }
+            DDOS6_NET_SET
+        } else {
+            if !valid_ip_or_cidr(net) {
+                return Err(format!("MITIGATION_SKIPPED_INVALID network '{}'", net));
+            }
+            // never take out a network that contains a protected address
+            for p in protected {
+                let base = p.split('/').next().unwrap_or(p);
+                if crate::util::slash24(base) == net {
+                    return Err(format!(
+                        "MITIGATION_SKIPPED_WHITELIST {} contains protected {}",
+                        net, p
+                    ));
+                }
+            }
+            DDOS_NET_SET
+        };
         let now = epoch();
         let mut applied = false;
         if self.capable {
             let ttl_s = ttl.to_string();
             let (ok, err) = run_status(
                 "ipset",
-                &["add", DDOS_NET_SET, net, "timeout", &ttl_s, "-exist"],
+                &["add", set, net, "timeout", &ttl_s, "-exist"],
             );
             if !ok {
                 return Err(format!("ipset add {}: {}", net, err));
@@ -680,6 +824,20 @@ impl Mitigator {
                     o.failed.push(format!("flush {}: {}", set, ferr));
                 }
             }
+            if self.v6_capable {
+                let _ = ipt6(&["-F", CHAIN6]);
+                for set in [DDOS6_SET, DDOS6_NET_SET] {
+                    let _ = ipt6(&[
+                        "-A", CHAIN6, "-m", "set", "--match-set", set, "src", "-j", "DROP",
+                    ]);
+                    let (fok, ferr) = run_status("ipset", &["flush", set]);
+                    if fok {
+                        o.applied.push(format!("cleared {}", set));
+                    } else {
+                        o.failed.push(format!("flush {}: {}", set, ferr));
+                    }
+                }
+            }
         } else {
             o.skipped
                 .push("not privileged — nothing to roll back".into());
@@ -710,10 +868,12 @@ impl Mitigator {
             }
             match r.kind {
                 RuleKind::BlockIp => {
-                    let _ = run_status("ipset", &["del", DDOS_SET, &r.target]);
+                    let set = if r.target.contains(':') { DDOS6_SET } else { DDOS_SET };
+                    let _ = run_status("ipset", &["del", set, &r.target]);
                 }
                 RuleKind::BlockNet => {
-                    let _ = run_status("ipset", &["del", DDOS_NET_SET, &r.target]);
+                    let set = if r.target.contains(':') { DDOS6_NET_SET } else { DDOS_NET_SET };
+                    let _ = run_status("ipset", &["del", set, &r.target]);
                 }
                 _ => {}
             }
@@ -885,6 +1045,7 @@ mod tests {
         Mitigator {
             store: RuleStore::default(),
             capable: false,
+            v6_capable: false,
             installed: false,
         }
     }
@@ -943,12 +1104,30 @@ mod tests {
     #[test]
     fn private_and_invalid_targets_are_refused() {
         let p: Vec<String> = vec![];
-        assert!(refuse_reason("10.1.2.3", &p).unwrap().contains("PRIVATE"));
-        assert!(refuse_reason("not-an-ip", &p).unwrap().contains("INVALID"));
-        assert!(refuse_reason("1.2.3.4; reboot", &p)
+        assert!(refuse_reason("10.1.2.3", &p, false).unwrap().contains("PRIVATE"));
+        assert!(refuse_reason("not-an-ip", &p, false).unwrap().contains("INVALID"));
+        assert!(refuse_reason("1.2.3.4; reboot", &p, false)
             .unwrap()
             .contains("INVALID"));
-        assert!(refuse_reason("8.8.8.8", &p).is_none());
+        assert!(refuse_reason("8.8.8.8", &p, false).is_none());
+    }
+
+    #[test]
+    fn ipv6_refusal_matrix() {
+        let p: Vec<String> = vec!["2001:db8:1:2::/64".into()];
+        // not capable -> honest refusal, never silent pretence
+        assert!(refuse_reason("2001:db8:9::9", &p, false)
+            .unwrap()
+            .contains("IPV6"));
+        // capable: private/ULA refused, whitelisted /64 member refused
+        assert!(refuse_reason("fd00::9", &p, true).unwrap().contains("PRIVATE"));
+        assert!(refuse_reason("2001:db8:1:2::5", &p, true)
+            .unwrap()
+            .contains("WHITELIST"));
+        assert!(refuse_reason("2606:4700:4700::1111", &p, true).is_none());
+        assert!(ip_in_v6_net("2001:db8:1:2::5", "2001:db8:1:2::/64"));
+        assert!(!ip_in_v6_net("2001:db8:1:3::5", "2001:db8:1:2::/64"));
+        assert!(ip_in_v6_net("2001:db8::1", "2001:db8::/32"));
     }
 
     #[test]

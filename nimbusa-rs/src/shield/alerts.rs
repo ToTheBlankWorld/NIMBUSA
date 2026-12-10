@@ -17,6 +17,13 @@ pub struct Alert {
     pub detail: String,
 }
 
+pub fn summary(a: &Alert) -> String {
+    format!(
+        "[NIMBUSA] {} {} {} severity={} score={} — {} ({})",
+        a.kind, a.incident_id, a.attack, a.severity, a.score, a.detail, now_str()
+    )
+}
+
 pub fn payload_json(cfg: &Config, a: &Alert) -> String {
     let _ = cfg;
     serde_json::json!({
@@ -58,14 +65,34 @@ pub fn send_blocking(cfg: &Config, a: &Alert) -> Result<String, String> {
         ));
     }
     let url = cfg.alerts_webhook_url.trim();
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
+    // Preset URL shapes (set via `nimbusa alerts preset ...`): telegram://
+    // <token>/<chat_id>, plus native Discord/Slack webhook URLs whose APIs
+    // want a {content}/{text} envelope instead of the raw payload.
+    let (endpoint, body): (String, String) = if let Some(rest) = url.strip_prefix("telegram://") {
+        let (token, chat) = rest
+            .rsplit_once('/')
+            .ok_or_else(|| "telegram preset must be telegram://<token>/<chat_id>".to_string())?;
+        if token.is_empty() || chat.is_empty() {
+            return Err("telegram preset must be telegram://<token>/<chat_id>".into());
+        }
+        (
+            format!("https://api.telegram.org/bot{token}/sendMessage"),
+            serde_json::json!({"chat_id": chat, "text": summary(a)}).to_string(),
+        )
+    } else if url.contains("discord.com/api/webhooks") {
+        (url.to_string(), serde_json::json!({"content": summary(a)}).to_string())
+    } else if url.contains("hooks.slack.com") {
+        (url.to_string(), serde_json::json!({"text": summary(a)}).to_string())
+    } else if url.starts_with("https://") || url.starts_with("http://") {
+        (url.to_string(), payload)
+    } else {
         return Err("alerts.webhook_url empty or not http(s)://".into());
-    }
+    };
     let (ok, out) = run_status(
         "curl",
         &[
             "-s", "-m", "5", "-o", "/dev/null", "-w", "%{http_code}", "-X", "POST", "-H",
-            "Content-Type: application/json", "-d", &payload, url,
+            "Content-Type: application/json", "-d", &body, &endpoint,
         ],
     );
     if ok {

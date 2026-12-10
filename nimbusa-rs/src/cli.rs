@@ -43,12 +43,16 @@ NIMBUSA SHIELD (ddos)\n\
   ddos incident <id>        one incident report\n\
   ddos baseline [reset]     learned normal traffic (reset relearns from scratch)
   alerts test               send a test alert webhook
-  fleet serve [port]        fleet controller listener (incident ingest)\n\
+  fleet serve [port]        fleet controller listener (incident ingest)
+  web serve [port]          read-only web dashboard (loopback)
+  backup <file.tgz>         bundle config+state+audit chain (SHA-256 manifest)
+  restore <file.tgz>        verify manifest hashes, then restore bundle\n\
   ddos policy               detection thresholds + mitigation policy\n\
   ddos mitigation           active automatic firewall rules\n\
   ddos recover              force rollback of automatic rules now\n\
   ddos enable | disable     arm / disarm the enforcement path\n\
-  ddos daemon               run the headless SHIELD engine (used by systemd)\n\
+  ddos daemon               run the headless SHIELD engine (used by systemd)
+  ddos replay <logfile>     replay an access log through the detector (no mitigation)\n\
   ddos simulate <kind> [--confirm-local-test] [--duration N]\n\
                             local-only synthetic attack (http-flood|distributed|\n\
                             burst|connection|internal|surge)\n\
@@ -62,6 +66,8 @@ AUDIT\n\
   audit log [N]             last N audit records\n\
 \n\
 CONFIG\n\
+  doctor                    environment/capability self-check with fix hints
+  setup [quiet|web|api]     first-run preset wizard (writes config)
   config validate           check /etc/nimbusa/config.toml\n\
   config show               print the effective configuration\n\
   config init               write a default config if none exists\n\
@@ -273,6 +279,22 @@ pub fn run(args: &[String]) -> io::Result<()> {
             }
         }
 
+        "doctor" => return doctor_cmd(&cfg, &loaded.warnings),
+        "setup" => return setup_cmd(&args[1..]),
+        "backup" if args.len() > 1 => return backup_cmd(&args[1]),
+        "restore" if args.len() > 1 => return restore_cmd(&args[1], &cfg),
+        "web" => {
+            match args.get(1).map(|s| s.as_str()) {
+                Some("serve") => {
+                    let port: u16 = args
+                        .get(2)
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(cfg.web_port);
+                    return web_serve(&cfg, port);
+                }
+                _ => println!("nimbusa web: serve [port]  (read-only dashboard, loopback; set [web] token to require auth)"),
+            }
+        }
         "ddos" => return ddos(&args[1..], &cfg),
         "fleet" => {
             match args.get(1).map(|s| s.as_str()) {
@@ -417,7 +439,16 @@ fn ddos(args: &[String], cfg: &Config) -> io::Result<()> {
             let store = crate::shield::incident::load();
             match store.incidents.iter().find(|i| i.id == args[1]) {
                 Some(i) => {
-                    if has_flag(args, "--html") {
+                    if has_flag(args, "--bundle") {
+                        let dir = args
+                            .iter()
+                            .skip(2)
+                            .find(|a| !a.starts_with("--"))
+                            .cloned()
+                            .unwrap_or_else(|| format!("nimbusa-incident-{}", i.id));
+                        write_bundle(i, &dir)?;
+                        println!("evidence bundle written to {dir}/ (incident.json, report.html, audit-chain.jsonl, manifest.json with SHA-256 hashes)");
+                    } else if has_flag(args, "--html") {
                         let html = html_report(i);
                         match args.iter().skip(2).find(|a| !a.starts_with("--")) {
                             Some(path) => {
@@ -575,7 +606,36 @@ fn ddos(args: &[String], cfg: &Config) -> io::Result<()> {
                 None => println!("{}", text),
             }
         }
-        _ => println!("nimbusa ddos: try status|score|why|top|incidents|incident <id>|baseline|policy|mitigation|recover|enable|disable|simulate <kind>|export"),
+        "upstream" => {
+            match (args.get(1).map(|s| s.as_str()), args.get(2).map(|s| s.as_str())) {
+                (Some("preset"), Some("cloudflare")) => {
+                    let (zone, token) = (args.get(3), args.get(4));
+                    let charset_ok = |s: &str| {
+                        !s.is_empty()
+                            && s.chars()
+                                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+                    };
+                    match (zone, token) {
+                        (Some(z), Some(t)) if charset_ok(z) && charset_ok(t) => {
+                            let mut c = Config::load().config;
+                            c.upstream_escalate_cmd = format!(
+                                "curl -s -m 10 -X PUT 'https://api.cloudflare.com/client/v4/zones/{z}/firewall/rules' -H 'Authorization: Bearer {t}' -H 'Content-Type: application/json' -d \"$NIMBUSA_UPSTREAM_JSON\""
+                            );
+                            if c.upstream_escalate_after_secs == 0 {
+                                c.upstream_escalate_after_secs = 60;
+                            }
+                            crate::util::write_atomic(&paths::config_file(), &c.to_toml())?;
+                            println!("cloudflare upstream preset saved (fires after {}s sustained volumetric)", c.upstream_escalate_after_secs);
+                            println!("note: adapt the -d body to your Cloudflare rule schema; payload arrives as $NIMBUSA_UPSTREAM_JSON");
+                        }
+                        _ => println!("usage: nimbusa ddos upstream preset cloudflare <zone_id> <api_token>"),
+                    }
+                }
+                _ => println!("nimbusa ddos upstream preset cloudflare <zone_id> <api_token>"),
+            }
+        }
+        "replay" if args.len() > 1 => return replay_cmd(&args[1], cfg),
+        _ => println!("nimbusa ddos: try status|score|why|top|incidents|incident <id>|baseline|policy|mitigation|recover|enable|disable|simulate <kind>|replay <logfile>|export"),
     }
     Ok(())
 }
@@ -937,6 +997,67 @@ fn top_json(a: &crate::shield::detect::Assessment) -> String {
 
 fn alerts_cmd(args: &[String], cfg: &Config) -> io::Result<()> {
     match args.first().map(|s| s.as_str()).unwrap_or("test") {
+        "preset" => {
+            let charset_ok = |s: &str| {
+                !s.is_empty()
+                    && s.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':'))
+            };
+            let url = match args.get(1).map(|s| s.as_str()) {
+                Some("telegram") => {
+                    let (tok, chat) = (args.get(2), args.get(3));
+                    match (tok, chat) {
+                        (Some(t), Some(c)) if charset_ok(t) && charset_ok(c) => {
+                            format!("telegram://{t}/{c}")
+                        }
+                        _ => {
+                            println!("usage: nimbusa alerts preset telegram <bot_token> <chat_id>");
+                            std::process::exit(2);
+                        }
+                    }
+                }
+                Some("discord") => {
+                    let u = args.get(2).cloned().unwrap_or_default();
+                    if !u.starts_with("https://discord.com/api/webhooks/") {
+                        println!("usage: nimbusa alerts preset discord <https://discord.com/api/webhooks/…>");
+                        std::process::exit(2);
+                    }
+                    u
+                }
+                Some("slack") => {
+                    let u = args.get(2).cloned().unwrap_or_default();
+                    if !u.starts_with("https://hooks.slack.com/") {
+                        println!("usage: nimbusa alerts preset slack <https://hooks.slack.com/…>");
+                        std::process::exit(2);
+                    }
+                    u
+                }
+                _ => {
+                    println!("nimbusa alerts preset telegram <token> <chat_id> | discord <webhook_url> | slack <webhook_url>");
+                    std::process::exit(2);
+                }
+            };
+            let mut c = Config::load().config;
+            c.alerts_enabled = true;
+            c.alerts_webhook_url = url;
+            crate::util::write_atomic(&paths::config_file(), &c.to_toml())?;
+            println!("alert preset saved to {}", paths::config_file().display());
+            let a = crate::shield::alerts::Alert {
+                kind: "TEST".into(),
+                incident_id: "-".into(),
+                severity: "NORMAL".into(),
+                attack: "NONE".into(),
+                score: 0,
+                detail: "NIMBUSA alert preset test".into(),
+            };
+            match crate::shield::alerts::send_blocking(&c, &a) {
+                Ok(m) => println!("✓ {m}"),
+                Err(e) => {
+                    println!("✗ preset test delivery failed: {e}");
+                    std::process::exit(2);
+                }
+            }
+        }
         "test" => {
             let a = crate::shield::alerts::Alert {
                 kind: "TEST".into(),
@@ -1242,6 +1363,552 @@ fn handle_fleet_request(cfg: &Config, buf: &[u8]) -> (u16, String) {
     (200, "stored".into())
 }
 
+fn iptables_backend(version_out: &str) -> &'static str {
+    if version_out.contains("nf_tables") {
+        "iptables-nft (nftables backend)"
+    } else if version_out.contains("legacy") {
+        "iptables-legacy"
+    } else {
+        "iptables (unknown backend)"
+    }
+}
+
+/// `nimbusa doctor` — environment/capability self-check with fix hints.
+fn doctor_cmd(cfg: &Config, warnings: &[String]) -> io::Result<()> {
+    let (mut fails, mut warns) = (0i32, 0i32);
+    let mut report = |level: &str, msg: String| {
+        match level {
+            "FAIL" => fails += 1,
+            "WARN" => warns += 1,
+            _ => {}
+        }
+        println!("[{level:<4}] {msg}");
+    };
+    println!("NIMBUSA doctor — environment self-check\n");
+    // privileges
+    if sh("id -u").trim() == "0" {
+        report("OK", "running as root — full enforcement available".into());
+    } else {
+        report("WARN", "not running as root — mitigation will be observe-only (run via sudo / the nimbusa group)".into());
+    }
+    // config
+    let cpath = paths::config_file();
+    if cpath.exists() {
+        report("OK", format!("config present ({})", cpath.display()));
+    } else {
+        report("WARN", "no config file — defaults in use (run: nimbusa setup)".into());
+    }
+    for w in warnings {
+        report("WARN", format!("config: {w}"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(m) = std::fs::metadata(&cpath) {
+            if m.mode() & 0o022 != 0 {
+                report("WARN", format!("{} is group/world-writable (mode {:o}) — chmod 0640 (anchor_cmd runs via sh as root)", cpath.display(), m.mode() & 0o777));
+            }
+        }
+    }
+    // state writability probe
+    match crate::util::write_atomic(&paths::var("doctor.probe"), "ok") {
+        Ok(()) => {
+            let _ = std::fs::remove_file(paths::var("doctor.probe"));
+            report("OK", "state directory writable (/var/lib/nimbusa)".into());
+        }
+        Err(e) => report("FAIL", format!("state directory NOT writable: {e} — check ownership/permissions of /var/lib/nimbusa")),
+    }
+    // access log
+    if std::path::Path::new(&cfg.access_log).exists() {
+        report("OK", format!("access log present ({})", cfg.access_log));
+    } else {
+        report("WARN", format!("access log not found at {} — L7 signals limited until Traefik/nginx logging points here", cfg.access_log));
+    }
+    // binaries
+    for (prog, why) in [
+        ("ipset", "required for mitigation filtering"),
+        ("iptables", "required for mitigation rules"),
+        ("curl", "used for health probes/webhooks"),
+        ("ss", "used for service inventory"),
+        ("docker", "optional: container/domain discovery"),
+    ] {
+        if have(prog) {
+            report("OK", format!("{prog} found ({why})"));
+        } else {
+            report("WARN", format!("{prog} NOT found ({why})"));
+        }
+    }
+    let vout = crate::util::run("iptables", &["--version"]);
+    report("OK", format!("iptables backend: {}", iptables_backend(&vout)));
+    // mitigation capability (real probe)
+    if crate::shield::mitigate::capable() {
+        report("OK", "mitigation probe passed (kernel ipset works)".into());
+        let mut m = crate::shield::mitigate::Mitigator::new();
+        if m.enforcing() {
+            report("OK", "enforcement chain armed (NIMBUSA-DDOS present)".into());
+        } else {
+            report("WARN", "enforcement chain not armed — run: nimbusa ddos enable".into());
+        }
+        let _ = &mut m;
+    } else {
+        report("WARN", "mitigation probe failed (kernel/module support missing) — shield runs observe-only".into());
+    }
+    // baseline
+    let b = crate::shield::baseline::Baseline::load();
+    if b.warm(cfg) {
+        report("OK", format!("baseline warm ({} samples)", b.samples));
+    } else {
+        report("WARN", format!("baseline learning ({} samples, {}%) — scoring starts when warm", b.samples, b.warmup_pct(cfg)));
+    }
+    // audit chain
+    let v = audit::verify();
+    if v.ok {
+        report("OK", format!("audit chain verifies ({} records)", v.records));
+    } else {
+        report("FAIL", format!("audit chain TAMPERED or broken: {} — run: nimbusa audit diagnose", v.reason));
+    }
+    // clock
+    let sys: i64 = sh("date +%s").trim().parse().unwrap_or(0);
+    if sys > 0 && (sys - epoch() as i64).abs() <= 2 {
+        report("OK", "system clock consistent".into());
+    } else {
+        report("WARN", "system clock differs from process time — check NTP (detection/recovery timing depends on it)".into());
+    }
+    // disk
+    let ov = overview();
+    if ov.disk_pct > 90 {
+        report("WARN", format!("root disk at {}% — free space before it fills state/logs", ov.disk_pct));
+    } else {
+        report("OK", format!("root disk {}% used", ov.disk_pct));
+    }
+    // engine lock
+    if crate::shield::engine::engine_lock_held() {
+        report("OK", "another shield engine owns state files (daemon/TUI running — this instance would be observe-only)".into());
+    } else {
+        report("OK", "no shield engine running (start with: nimbusa, or systemctl start nimbusa-shield)".into());
+    }
+    println!("\ndoctor: {fails} FAIL, {warns} WARN");
+    if fails > 0 {
+        std::process::exit(2);
+    }
+    Ok(())
+}
+
+/// `nimbusa setup [quiet|web|api]` — first-run preset wizard (non-interactive
+/// with an argument; prompts on stdin without).
+fn setup_cmd(args: &[String]) -> io::Result<()> {
+    use std::io::BufRead as _;
+    let mut preset = args.first().cloned().unwrap_or_default();
+    if preset.is_empty() {
+        print!("preset [quiet/web/api] (default web): ");
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        let mut line = String::new();
+        let _ = std::io::stdin().lock().read_line(&mut line);
+        preset = line.trim().to_string();
+        if preset.is_empty() {
+            preset = "web".into();
+        }
+    }
+    let mut c = Config::load().config;
+    match preset.as_str() {
+        "quiet" => {
+            c.sample_interval_secs = 10;
+            c.window_seconds = 120;
+            c.min_rps_for_signal = 5.0;
+            c.health_interval_secs = 60;
+        }
+        "web" => {
+            c.sample_interval_secs = 5;
+            c.window_seconds = 60;
+        }
+        "api" => {
+            c.sample_interval_secs = 2;
+            c.window_seconds = 30;
+            c.endpoint_concentration = 0.5;
+            c.behavior_similarity = 0.5;
+        }
+        other => {
+            println!("unknown preset '{other}' — try: quiet | web | api");
+            std::process::exit(2);
+        }
+    }
+    for cand in [
+        "/var/log/traefik/access.log",
+        "/var/log/nginx/access.log",
+        "/var/log/caddy/access.log",
+    ] {
+        if std::path::Path::new(cand).exists() {
+            c.access_log = cand.into();
+            break;
+        }
+    }
+    let path = paths::config_file();
+    if path.exists() {
+        let bak = path.with_file_name(format!("config.toml.bak.{}", epoch()));
+        let _ = std::fs::copy(&path, &bak);
+        println!("existing config backed up to {}", bak.display());
+    }
+    crate::util::write_atomic(&path, &c.to_toml())?;
+    println!("preset '{preset}' written to {}", path.display());
+    println!("  access log: {}", c.access_log);
+    println!("  sample every {}s · window {}s · baseline warmup {} samples (~{} min)", c.sample_interval_secs, c.window_seconds, c.baseline_warmup_samples, (c.sample_interval_secs * c.baseline_warmup_samples) / 60);
+    println!("next: nimbusa doctor   ·   launch: nimbusa (TUI) or systemctl start nimbusa-shield");
+    println!("note: a running daemon/TUI picks this up live via config reload.");
+    Ok(())
+}
+
+/// `nimbusa ddos replay <access-log-file>` — feed a saved log through the
+/// detector in batches (no mitigation, nothing persisted).
+fn replay_cmd(path: &str, cfg: &Config) -> io::Result<()> {
+    use std::collections::HashSet;
+    use std::io::BufRead as _;
+    let f = std::fs::File::open(path)?;
+    let mut reqs = Vec::new();
+    let mut unparsed = 0u64;
+    for line in std::io::BufReader::new(f).lines() {
+        let Ok(line) = line else { continue };
+        match crate::shield::accesslog::parse_line(&line) {
+            Some(r) => reqs.push(r),
+            None => unparsed += 1,
+        }
+    }
+    if reqs.is_empty() {
+        println!("replay: no parseable requests in {path}");
+        std::process::exit(2);
+    }
+    println!("replaying {} requests ({} unparsed) in batches of 250…", reqs.len(), unparsed);
+    let mut win = crate::shield::window::Window::new(cfg.window_seconds.max(60) * 2);
+    let mut base = crate::shield::baseline::Baseline::load();
+    let health = crate::shield::health::Report::default();
+    let interval = cfg.sample_interval_secs.max(1);
+    let hour: usize = sh("date +%H").parse().unwrap_or(12);
+    let mut t = epoch();
+    let mut peak = 0u32;
+    for (i, chunk) in reqs.chunks(250).enumerate() {
+        let bytes: u64 = chunk.iter().map(|r| r.bytes).sum();
+        let distinct: HashSet<&str> = chunk.iter().map(|r| r.ip.as_str()).collect();
+        let sample = crate::shield::telemetry::Sample {
+            t,
+            rx_bps: bytes as f64 * 8.0 / interval as f64,
+            rx_pps: chunk.len() as f64 / interval as f64,
+            conn_rate: chunk.len() as f64 / interval as f64,
+            established: distinct.len() as u32,
+            conn_sources: distinct.len() as u32,
+            ..Default::default()
+        };
+        win.push(crate::shield::window::TickAgg::from_requests(t, chunk), sample.clone());
+        let a = crate::shield::detect::assess(&win, &base, &health, cfg, hour);
+        peak = peak.max(a.score);
+        base.update(
+            &crate::shield::baseline::Observation {
+                rps: a.metrics.rps,
+                rx_bps: sample.rx_bps,
+                tx_bps: 0.0,
+                pps: sample.rx_pps,
+                conn_rate: sample.conn_rate,
+                established: sample.established as f64,
+                sources: a.metrics.sources as f64,
+                error_rate: a.metrics.error_rate,
+                latency_ms: a.metrics.latency_ms,
+                internal_bps: 0.0,
+                internal_conns: 0.0,
+                hour,
+            },
+            a.score,
+            cfg,
+        );
+        println!(
+            "  t+{:>5}s  score {:>3}/100  {:<10} {:<26} rps {:>6}",
+            (i + 1) as u64 * interval,
+            a.score,
+            a.threat.as_str(),
+            a.attack.as_str(),
+            a.metrics.rps as u64
+        );
+        t += interval;
+    }
+    println!("replay done — peak score {}/100 over {} ticks (nothing persisted, no mitigation applied)", peak, reqs.len().div_ceil(250));
+    Ok(())
+}
+
+/// Evidence bundle for one incident: JSON + HTML report + audit chain copy
+/// + a SHA-256 manifest over the bundle contents.
+fn write_bundle(i: &crate::shield::incident::Incident, dir: &str) -> io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let mut files = serde_json::Map::new();
+    let incident_json = serde_json::to_string_pretty(i).unwrap_or_default();
+    std::fs::write(format!("{dir}/incident.json"), &incident_json)?;
+    files.insert(
+        "incident.json".into(),
+        serde_json::Value::String(crate::sha256::sha256_hex(&incident_json)),
+    );
+    let html = html_report(i);
+    std::fs::write(format!("{dir}/report.html"), &html)?;
+    files.insert(
+        "report.html".into(),
+        serde_json::Value::String(crate::sha256::sha256_hex(&html)),
+    );
+    let chain_src = audit::LocalHashChainSink::default_path();
+    if chain_src.exists() {
+        std::fs::copy(&chain_src, format!("{dir}/audit-chain.jsonl"))?;
+        let body = std::fs::read_to_string(format!("{dir}/audit-chain.jsonl")).unwrap_or_default();
+        files.insert(
+            "audit-chain.jsonl".into(),
+            serde_json::Value::String(crate::sha256::sha256_hex(&body)),
+        );
+    }
+    let manifest = serde_json::json!({
+        "product": "NIMBUSA",
+        "incident_id": i.id,
+        "generated": now_str(),
+        "audit_head": audit::verify().head,
+        "files": files,
+    });
+    std::fs::write(
+        format!("{dir}/manifest.json"),
+        serde_json::to_string_pretty(&manifest).unwrap_or_default(),
+    )?;
+    Ok(())
+}
+
+/// Files that make up a backup bundle: (staging name, live path).
+fn bundle_files() -> Vec<(&'static str, std::path::PathBuf)> {
+    vec![
+        ("config.toml", paths::config_file()),
+        ("whitelist.txt", paths::etc("whitelist.txt")),
+        ("blacklist.save", paths::etc("blacklist.save")),
+        ("ips.json", paths::registry_file()),
+        ("baseline.json", paths::ddos("baseline.json")),
+        ("active_rules.json", paths::ddos("active_rules.json")),
+        ("incidents.json", paths::ddos("incidents.json")),
+        ("chain.jsonl", paths::var("audit/chain.jsonl")),
+    ]
+}
+
+fn verify_manifest(dir: &std::path::Path, manifest: &serde_json::Value) -> Result<(), String> {
+    let files = manifest
+        .get("files")
+        .and_then(|f| f.as_object())
+        .ok_or("manifest has no files map")?;
+    for (name, expect) in files {
+        let body = std::fs::read(dir.join(name))
+            .map_err(|e| format!("{name}: {e}"))?;
+        let got = crate::sha256::sha256_hex(&String::from_utf8_lossy(&body));
+        if got != expect.as_str().unwrap_or("") {
+            return Err(format!("{name}: SHA-256 mismatch (corrupt/tampered bundle)"));
+        }
+    }
+    Ok(())
+}
+
+fn backup_cmd(out: &str) -> io::Result<()> {
+    let staging = std::env::temp_dir().join(format!(
+        "nimbusa-backup-{}-{}",
+        std::process::id(),
+        epoch()
+    ));
+    std::fs::create_dir_all(&staging)?;
+    let mut files = serde_json::Map::new();
+    for (name, src) in bundle_files() {
+        if src.exists() {
+            std::fs::copy(&src, staging.join(name))?;
+            let body = std::fs::read_to_string(staging.join(name)).unwrap_or_default();
+            files.insert(
+                name.into(),
+                serde_json::Value::String(crate::sha256::sha256_hex(&body)),
+            );
+        }
+    }
+    let manifest = serde_json::json!({
+        "product": "NIMBUSA", "created": now_str(), "files": files,
+    });
+    std::fs::write(
+        staging.join("manifest.json"),
+        serde_json::to_string_pretty(&manifest).unwrap_or_default(),
+    )?;
+    let staging_s = staging.to_string_lossy().to_string();
+    let (ok, err) = crate::util::run_status("tar", &["-czf", out, "-C", &staging_s, "."]);
+    let _ = std::fs::remove_dir_all(&staging);
+    if !ok {
+        println!("backup failed: {err}");
+        std::process::exit(2);
+    }
+    println!("backup written to {out} ({} files, SHA-256 manifest included)", manifest["files"].as_object().map(|m| m.len()).unwrap_or(0));
+    Ok(())
+}
+
+fn restore_cmd(file: &str, cfg: &Config) -> io::Result<()> {
+    let staging = std::env::temp_dir().join(format!(
+        "nimbusa-restore-{}-{}",
+        std::process::id(),
+        epoch()
+    ));
+    std::fs::create_dir_all(&staging)?;
+    let staging_s = staging.to_string_lossy().to_string();
+    let (ok, err) = crate::util::run_status("tar", &["-xzf", file, "-C", &staging_s]);
+    if !ok {
+        println!("restore failed (cannot extract {file}): {err}");
+        let _ = std::fs::remove_dir_all(&staging);
+        std::process::exit(2);
+    }
+    let manifest: serde_json::Value =
+        match std::fs::read_to_string(staging.join("manifest.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+        {
+            Some(m) => m,
+            None => {
+                println!("restore aborted: no/invalid manifest.json in bundle");
+                let _ = std::fs::remove_dir_all(&staging);
+                std::process::exit(2);
+            }
+        };
+    if let Err(e) = verify_manifest(&staging, &manifest) {
+        println!("restore aborted: {e}");
+        let _ = std::fs::remove_dir_all(&staging);
+        std::process::exit(2);
+    }
+    let mut restored = 0;
+    for (name, dst) in bundle_files() {
+        let src = staging.join(name);
+        if src.exists() {
+            let body = std::fs::read_to_string(&src).unwrap_or_default();
+            crate::util::write_atomic(&dst, &body)?;
+            restored += 1;
+        }
+    }
+    let _ = std::fs::remove_dir_all(&staging);
+    let mut auditor = audit::Auditor::open(cfg.audit_enabled, &cfg.audit_anchor_cmd);
+    auditor.record("RESTORE", "-", "NORMAL", "restore", &format!("restored {restored} files from {file} (manifest verified)"));
+    println!("restored {restored} files from {file} (manifest verified)");
+    println!("restart the shield daemon / reopen the TUI to pick up restored state");
+    Ok(())
+}
+
+/// Read-only web dashboard (loopback). Data comes from the live status
+/// snapshot; the HTML page auto-refreshes via meta tag.
+fn web_html(s: &engine::ShieldSnapshot) -> String {
+    let e = html_escape;
+    let a = &s.assessment;
+    let (posture, _note) = engine::posture(s);
+    let mut inc_rows = String::new();
+    for i in s.recent_incidents.iter().take(10) {
+        inc_rows.push_str(&format!(
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>\n",
+            e(&i.id),
+            e(i.attack.as_str()),
+            i.peak_score,
+            e(i.severity.as_str()),
+            e(&i.started_time)
+        ));
+    }
+    if inc_rows.is_empty() {
+        inc_rows = "<tr><td colspan=\"5\">no incidents recorded</td></tr>\n".into();
+    }
+    format!(
+        "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\n<meta http-equiv=\"refresh\" content=\"5\">\n<title>NIMBUSA SHIELD</title>\n\
+<style>body{{font-family:system-ui,sans-serif;background:#0e0a09;color:#f2ddc0;margin:2rem}}table{{border-collapse:collapse;margin:1rem 0}}td,th{{border:1px solid #554;padding:.35rem .6rem;text-align:left}}th{{color:#ffd9a0}}.score{{font-size:3rem;font-weight:700}}.bar{{background:#332;height:1.2rem;width:420px;max-width:90vw}}.bar i{{display:block;height:100%;background:#ff5c3c}}</style></head><body>\n\
+<h1>NIMBUSA SHIELD — {posture}</h1>\n\
+<div class=\"score\">{score}/100</div>\n<div class=\"bar\"><i style=\"width:{score}%\"></i></div>\n\
+<p>threat {threat} · attack {attack} · confidence {conf}</p>\n\
+<table>\n\
+<tr><th>req/s</th><td>{rps:.1} (baseline {rpsb:.1})</td><th>inbound</th><td>{rx}</td></tr>\n\
+<tr><th>sources</th><td>{sources}</td><th>established</th><td>{est}</td></tr>\n\
+<tr><th>blocked</th><td>{blocked} sources · {rules} active rules · level {level}</td><th>baseline</th><td>{warm} ({pct}%)</td></tr>\n\
+<tr><th>audit</th><td>verified={audit} · {recs} records</td><th>simulating</th><td>{sim}</td></tr>\n\
+</table>\n<h2>Recent incidents</h2><table><tr><th>id</th><th>attack</th><th>peak</th><th>severity</th><th>started</th></tr>{inc_rows}</table>\n\
+<p><small>read-only dashboard · auto-refresh 5s · enforcing={enf} capable={cap} locked={locked}</small></p>\n</body></html>\n",
+        score = a.score,
+        threat = e(a.threat.as_str()),
+        attack = e(a.attack.as_str()),
+        conf = e(a.confidence.as_str()),
+        rps = a.metrics.rps,
+        rpsb = a.metrics.rps_base,
+        rx = e(&human_bps(a.metrics.rx_bps)),
+        sources = a.metrics.sources,
+        est = a.metrics.established,
+        blocked = s.blocked_sources,
+        rules = s.active_rules,
+        level = e(s.level.as_str()),
+        warm = s.baseline_warm,
+        pct = s.baseline_pct,
+        audit = s.audit_verified,
+        recs = s.audit_records,
+        sim = s.simulating.map(|x| x.as_str()).unwrap_or("-"),
+        enf = s.enforcing,
+        cap = s.capable,
+        locked = s.state_locked,
+        posture = e(posture),
+        inc_rows = inc_rows,
+    )
+}
+
+fn web_serve(cfg: &Config, port: u16) -> io::Result<()> {
+    use std::io::{Read as _, Write as _};
+    let shield = Shield::spawn(cfg.clone());
+    let listener = std::net::TcpListener::bind(("127.0.0.1", port))?;
+    println!("web dashboard on http://127.0.0.1:{port}/ (loopback only{})", if cfg.web_token.trim().is_empty() { "" } else { ", token required" });
+    for stream in listener.incoming() {
+        let mut stream = match stream {
+            Ok(s) => s,
+            Err(_) => continue,
+        };
+        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(3)));
+        let mut buf = [0u8; 8192];
+        let n = stream.read(&mut buf).unwrap_or(0);
+        let req = String::from_utf8_lossy(&buf[..n]).to_string();
+        let first = req.lines().next().unwrap_or("").to_string();
+        let path = first.split_whitespace().nth(1).unwrap_or("/").to_string();
+        let send = |stream: &mut std::net::TcpStream, code: u16, ctype: &str, body: &str| {
+            let resp = format!(
+                "HTTP/1.1 {code} X\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        };
+        if path.starts_with("/healthz") {
+            send(&mut stream, 200, "text/plain", "ok\n");
+            continue;
+        }
+        if !cfg.web_token.trim().is_empty() {
+            let want = cfg.web_token.trim();
+            let from_q = path
+                .split("token=")
+                .nth(1)
+                .map(|v| v.split('&').next().unwrap_or(""))
+                .unwrap_or("");
+            let from_h = req
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    if k.trim().eq_ignore_ascii_case("authorization") {
+                        Some(v.trim().strip_prefix("Bearer ").unwrap_or("").trim().to_string())
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or_default();
+            let ok_auth = from_q == want || from_h == want;
+            if !ok_auth {
+                send(&mut stream, 401, "text/plain", "unauthorized\n");
+                continue;
+            }
+        }
+        let snap = status_file_snapshot(cfg).unwrap_or_else(|| shield.read());
+        if path.starts_with("/api/status") {
+            let body = serde_json::to_string(&snap).unwrap_or_default();
+            send(&mut stream, 200, "application/json", &body);
+        } else if path.starts_with("/") {
+            let body = web_html(&snap);
+            send(&mut stream, 200, "text/html; charset=utf-8", &body);
+        } else {
+            send(&mut stream, 404, "text/plain", "not found\n");
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1259,6 +1926,37 @@ mod tests {
         assert!(h.contains("&lt;script&gt;"));
         assert!(!h.contains("<script>alert"));
         assert!(h.contains("INC-1"));
+    }
+
+    #[test]
+    fn iptables_backend_detection() {
+        assert!(iptables_backend("iptables v1.8.11 (nf_tables)").contains("nft"));
+        assert!(iptables_backend("iptables v1.8.7 (legacy)").contains("legacy"));
+        assert!(iptables_backend("something else").contains("unknown"));
+    }
+
+    #[test]
+    fn manifest_verification_detects_tampering() {
+        let dir = std::env::temp_dir().join(format!("nimbusa-manifest-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "hello").unwrap();
+        let manifest = serde_json::json!({
+            "files": {"a.txt": crate::sha256::sha256_hex("hello")}
+        });
+        assert!(verify_manifest(&dir, &manifest).is_ok());
+        std::fs::write(dir.join("a.txt"), "HELLO").unwrap();
+        assert!(verify_manifest(&dir, &manifest).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn web_html_escapes_and_renders() {
+        let mut s = engine::ShieldSnapshot::default();
+        s.assessment.score = 42;
+        let h = web_html(&s);
+        assert!(h.contains("42/100"));
+        assert!(h.contains("no incidents recorded"));
     }
 
     #[test]

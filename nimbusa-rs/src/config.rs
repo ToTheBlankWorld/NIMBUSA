@@ -93,6 +93,10 @@ pub struct Config {
     pub fleet_push_url: String,
     pub fleet_push_secret: String,
     pub fleet_port: u16,
+
+    // [web] — read-only dashboard token (empty = loopback-trusted only).
+    pub web_token: String,
+    pub web_port: u16,
 }
 
 impl Default for Config {
@@ -150,6 +154,9 @@ impl Default for Config {
             fleet_push_url: String::new(),
             fleet_push_secret: String::new(),
             fleet_port: 9899,
+
+            web_token: String::new(),
+            web_port: 9897,
         }
     }
 }
@@ -305,6 +312,11 @@ impl Config {
             c.fleet_push_secret = v.clone();
         }
         num!("fleet.port", fleet_port, u16);
+
+        if let Some(v) = p.get("web.token") {
+            c.web_token = v.clone();
+        }
+        num!("web.port", web_port, u16);
 
         w.extend(c.clamp());
         Loaded {
@@ -469,6 +481,12 @@ impl Config {
             9899,
             "fleet.port must be >= 1 — set to 9899"
         );
+        fix!(
+            self.web_port == 0,
+            web_port,
+            9897,
+            "web.port must be >= 1 — set to 9897"
+        );
 
         // thresholds must be strictly increasing, or a score can never land in a band
         let mut t = [
@@ -578,6 +596,11 @@ impl Config {
             s,
             "\n[fleet]\npush_url = \"{}\"\npush_secret = \"{}\"\nport = {}",
             self.fleet_push_url, self.fleet_push_secret, self.fleet_port
+        );
+        let _ = writeln!(
+            s,
+            "\n[web]\ntoken = \"{}\"\nport = {}",
+            self.web_token, self.web_port
         );
         s
     }

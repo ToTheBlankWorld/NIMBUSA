@@ -258,6 +258,7 @@ struct Engine {
     prev_audit_ok: bool,
     upstream_since: u64,
     last_upstream: u64,
+    last_cert_check: u64,
     last_health: u64,
     health: Report,
     last_baseline_save: u64,
@@ -325,6 +326,31 @@ fn acquire_engine_lock() -> Option<std::fs::File> {
         }
         Err(_) => try_flock(&std::env::temp_dir().join("nimbusa-engine.lock")),
     }
+}
+
+/// Is another engine currently holding the single-writer lock? (doctor)
+#[cfg(unix)]
+pub fn engine_lock_held() -> bool {
+    use std::os::unix::io::AsRawFd;
+    for path in [
+        crate::paths::var("engine.lock"),
+        std::env::temp_dir().join("nimbusa-engine.lock"),
+    ] {
+        if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&path) {
+            let rc = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+            if rc == 0 {
+                unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_UN) };
+                return false;
+            }
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(not(unix))]
+pub fn engine_lock_held() -> bool {
+    false
 }
 
 #[cfg(not(unix))]
@@ -411,6 +437,7 @@ impl Engine {
             prev_audit_ok: true,
             upstream_since: 0,
             last_upstream: 0,
+            last_cert_check: 0,
             last_health: 0,
             health: Report::default(),
             last_baseline_save: 0,
@@ -625,6 +652,27 @@ impl Engine {
         {
             self.health = health::collect(&ctx.domains, &ctx.containers, &self.cfg);
             self.last_health = epoch();
+        }
+
+        // ---- CERT EXPIRY (daily; alerts at <14 days) -----------------------
+        if self.writable()
+            && epoch().saturating_sub(self.last_cert_check) >= 86_400
+        {
+            self.last_cert_check = epoch();
+            for domain in ctx.domains.iter().take(12) {
+                if let Some(days) = cert_days_left(domain) {
+                    if days < 14 {
+                        self.fire_alert(
+                            "CERT_EXPIRY",
+                            domain,
+                            if days < 0 { "CRITICAL" } else { "WARNING" },
+                            "",
+                            0,
+                            &format!("TLS certificate for {domain} expires in {days} day(s)"),
+                        );
+                    }
+                }
+            }
         }
 
         // ---- DETECT / CLASSIFY / SCORE / EXPLAIN --------------------------
@@ -1056,6 +1104,30 @@ impl Engine {
 
 fn mitigate_chain() -> &'static str {
     super::mitigate::CHAIN
+}
+
+/// Days until TLS cert expiry for a domain, via openssl enddate -> epoch.
+/// Domain is validated before it reaches the shell string.
+fn cert_days_left(domain: &str) -> Option<i64> {
+    if !crate::util::valid_domain(domain) {
+        return None;
+    }
+    let out = crate::util::sh(&format!(
+        "echo | timeout 6 openssl s_client -servername {} -connect {}:443 2>/dev/null | openssl x509 -noout -enddate 2>/dev/null",
+        domain, domain
+    ));
+    let enddate = out.trim().strip_prefix("notAfter=")?.trim();
+    if !enddate
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | ':' | '+' | '-'))
+    {
+        return None;
+    }
+    let expiry: i64 = crate::util::sh(&format!("date -d '{}' +%s", enddate))
+        .trim()
+        .parse()
+        .ok()?;
+    Some((expiry - epoch() as i64) / 86_400)
 }
 
 /// Pure upstream-escalation trigger: sustained volumetric classification
