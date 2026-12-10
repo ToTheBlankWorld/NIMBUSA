@@ -245,9 +245,10 @@ impl Mitigator {
                 o.failed.push(format!("ipset create {}: {}", set, err));
             }
         }
-        // dedicated chain, so rollback never touches anyone else's rules
+        // dedicated chain, so rollback never touches anyone else's rules.
+        // NOT flushed here: re-installing must never silently drop live
+        // rate/conn/SYN rules that the store still records as active.
         let _ = ipt(&["-N", CHAIN]);
-        let (_, _) = ipt(&["-F", CHAIN]);
         for parent in ["INPUT", "DOCKER-USER"] {
             if !ipt(&["-L", parent, "-n"]).0 {
                 continue; // DOCKER-USER only exists when docker is installed
@@ -262,19 +263,18 @@ impl Mitigator {
             }
         }
         // the two drop rules are the permanent floor of the chain; per-entry
-        // TTL lives in the ipsets, so these never need to be removed
+        // TTL lives in the ipsets, so these never need to be removed.
+        // Added only when missing, so re-install never duplicates them.
         for set in [DDOS_SET, DDOS_NET_SET] {
-            let (ok, err) = ipt(&[
-                "-A",
-                CHAIN,
-                "-m",
-                "set",
-                "--match-set",
-                set,
-                "src",
-                "-j",
-                "DROP",
-            ]);
+            let spec = ["-m", "set", "--match-set", set, "src", "-j", "DROP"];
+            let mut check: Vec<&str> = vec!["-C", CHAIN];
+            check.extend_from_slice(&spec);
+            if ipt(&check).0 {
+                continue;
+            }
+            let mut add: Vec<&str> = vec!["-A", CHAIN];
+            add.extend_from_slice(&spec);
+            let (ok, err) = ipt(&add);
             if !ok {
                 o.failed.push(format!("drop rule for {}: {}", set, err));
             }
@@ -585,23 +585,30 @@ impl Mitigator {
             RuleKind::SynProtect => "--syn",
             _ => return,
         };
+        let mut all_ok = true;
         for line in spec.lines() {
             if !line.starts_with("-A ") || !line.contains(needle) {
                 continue;
             }
-            let args: Vec<String> = line
+            // `-A CHAIN <spec...>` -> `-D CHAIN <spec...>`: tokens after the
+            // chain name are the rule spec, verbatim.
+            let rest: Vec<String> = line
                 .split_whitespace()
-                .skip(1)
+                .skip(2)
                 .map(|s| s.to_string())
                 .collect();
-            let mut argv: Vec<&str> = vec!["-D"];
-            argv.extend(args.iter().skip(1).map(|s| s.as_str()));
-            // `-A CHAIN ...` -> `-D CHAIN ...`
             let mut full: Vec<&str> = vec!["-D", CHAIN];
-            full.extend(argv.iter().skip(2).copied());
-            let _ = ipt(&full);
+            full.extend(rest.iter().map(|s| s.as_str()));
+            if !ipt(&full).0 {
+                all_ok = false;
+            }
         }
-        self.store.rules.retain(|r| r.kind != kind);
+        // Only forget the recorded rules if the kernel rules actually went;
+        // otherwise the store would claim a replacement while the old rule
+        // still exists (the old code dropped "-p" and always failed here).
+        if all_ok {
+            self.store.rules.retain(|r| r.kind != kind);
+        }
     }
 
     /// Drop everything NIMBUSA added. Permanent rules, the blacklist ipset,
@@ -673,6 +680,16 @@ impl Mitigator {
                 _ => {}
             }
         }
+        // iptables-kind rules have no kernel TTL of their own: when their
+        // recorded TTL passes, the kernel rules must be removed too, or
+        // they outlive their record until some later rollback flushes them.
+        if self.capable {
+            for kind in [RuleKind::RateLimit, RuleKind::ConnLimit, RuleKind::SynProtect] {
+                if expired.iter().any(|r| r.kind == kind) {
+                    self.clear_kind_rules(kind);
+                }
+            }
+        }
         self.store.rules.retain(|r| !r.expired(now));
         if self.store.rules.len() != before {
             self.save();
@@ -737,7 +754,13 @@ impl Mitigator {
         if target >= Level::Filtering {
             // Only sources that scored high enough on their own evidence.
             let cut = if target >= Level::Emergency { 30 } else { 45 };
-            let mut blocked = 0usize;
+            // Cumulative across passes within the TTL window, not per-call:
+            // rotating suspects must not be able to exceed the configured cap.
+            let mut blocked = self
+                .active()
+                .iter()
+                .filter(|r| r.kind == RuleKind::BlockIp)
+                .count();
             for s in suspects.iter().filter(|s| s.score >= cut) {
                 if blocked >= cfg.max_auto_blocks {
                     o.skipped.push(format!(

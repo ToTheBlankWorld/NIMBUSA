@@ -815,7 +815,10 @@ fn rank_suspects(view: &WindowView, win: &Window, m: &Metrics, cfg: &Config) -> 
         if *conns < 60 || out.iter().any(|s| &s.ip == ip) {
             continue;
         }
-        let score = (ramp(*conns as f64, 60.0, 400.0) * 70.0).round() as u32;
+        // Calibrated 20..90 over 60..500 conns: the mildest connection-only
+        // offender is listed (score 20), a heavy one (320+) clears the
+        // mitigation cutoffs. (A plain ramp*70 gave 90 conns a score of 6.)
+        let score = (20.0 + ramp(*conns as f64, 60.0, 500.0) * 70.0).round() as u32;
         out.push(Suspect {
             ip: ip.clone(),
             requests: 0,

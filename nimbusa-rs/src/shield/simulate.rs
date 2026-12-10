@@ -233,8 +233,10 @@ impl Simulation {
         }
         match self.scenario {
             Scenario::Connection => {
+                // 320 conns/source: conn-only score ~= 61, above the
+                // mitigation cutoffs (was 90 conns -> score ~6, never acted on).
                 for i in 0..(300.0 * k) as usize {
-                    m.insert(format!("45.9.{}.{}", i / 256, i % 256), 90);
+                    m.insert(format!("45.9.{}.{}", i / 256, i % 256), 320);
                 }
             }
             Scenario::HttpFlood => {

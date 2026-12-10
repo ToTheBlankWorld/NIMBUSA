@@ -22,9 +22,15 @@ const MAX_NETS: usize = 4_000;
 pub struct Bounded {
     pub map: HashMap<String, u32>,
     cap: usize,
+    /// Distinct overflow keys remembered so `distinct()` stays exact for
+    /// repeated overflow keys. Capped: past the cap the count is a lower
+    /// bound (memory stays bounded under an unbounded-key flood).
+    overflow_keys: std::collections::HashSet<String>,
     /// Distinct keys that were seen but folded into OTHER.
     pub overflowed: u32,
 }
+
+const MAX_OVERFLOW_KEYS: usize = 8192;
 
 #[allow(dead_code)]
 impl Bounded {
@@ -32,6 +38,7 @@ impl Bounded {
         Bounded {
             map: HashMap::new(),
             cap,
+            overflow_keys: std::collections::HashSet::new(),
             overflowed: 0,
         }
     }
@@ -42,7 +49,10 @@ impl Bounded {
         }
         if self.map.len() >= self.cap {
             *self.map.entry(OTHER.into()).or_insert(0) += n;
-            self.overflowed += 1;
+            if k != OTHER && self.overflow_keys.len() < MAX_OVERFLOW_KEYS {
+                self.overflow_keys.insert(k.to_string());
+            }
+            self.overflowed = self.overflow_keys.len() as u32;
             return;
         }
         self.map.insert(k.to_string(), n);
@@ -53,10 +63,16 @@ impl Bounded {
     /// Distinct keys, not counting the overflow bucket, plus the keys it hides.
     pub fn distinct(&self) -> u32 {
         let base = self.map.len() as u32 - self.map.contains_key(OTHER) as u32;
-        base + self.overflowed
+        base + self.overflow_keys.len() as u32
     }
     pub fn top(&self, n: usize) -> Vec<(String, u32)> {
-        let mut v: Vec<(String, u32)> = self.map.iter().map(|(k, c)| (k.clone(), *c)).collect();
+        // OTHER is an aggregate bucket, never a presentable "top source".
+        let mut v: Vec<(String, u32)> = self
+            .map
+            .iter()
+            .filter(|(k, _)| k.as_str() != OTHER)
+            .map(|(k, c)| (k.clone(), *c))
+            .collect();
         v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         v.truncate(n);
         v
@@ -372,6 +388,20 @@ mod tests {
         assert_eq!(b.total(), 10, "no request may be lost to the cap");
         assert!(b.map.len() <= 4, "cap + the OTHER bucket");
         assert_eq!(b.distinct(), 10);
+    }
+
+    #[test]
+    fn distinct_counts_repeated_overflow_keys_once() {
+        let mut b = Bounded::new(2);
+        b.add("a", 1);
+        b.add("b", 1);
+        for _ in 0..5 {
+            b.add("x", 1);
+        }
+        assert_eq!(b.distinct(), 3, "same overflow key must count once");
+        assert_eq!(b.total(), 7);
+        let top = b.top(3);
+        assert!(top.iter().all(|(k, _)| k != OTHER), "OTHER never listed: {:?}", top);
     }
 
     #[test]

@@ -285,11 +285,26 @@ pub fn connections() -> ConnCensus {
     let mut c = ConnCensus::default();
     for path in ["/proc/net/tcp", "/proc/net/tcp6"] {
         let body = read(path);
-        for line in body.lines().skip(1) {
-            let f: Vec<&str> = line.split_whitespace().collect();
-            if f.len() < 4 {
-                continue;
-            }
+        let rows: Vec<Vec<&str>> = body
+            .lines()
+            .skip(1)
+            .map(|l| l.split_whitespace().collect())
+            .filter(|f: &Vec<&str>| f.len() >= 4)
+            .collect();
+        // Local ports of LISTEN sockets. Inbound (accepted) sockets share
+        // their local addr:port with a listener; outbound sockets sit on
+        // ephemeral local ports. Counting outbound destinations as attacker
+        // "sources" inflated the census with the server's own API calls.
+        let listen_ports: std::collections::HashSet<u16> = rows
+            .iter()
+            .filter(|f| f[3] == "0A")
+            .filter_map(|f| {
+                f[1].rsplit(':')
+                    .next()
+                    .and_then(|p| u16::from_str_radix(p, 16).ok())
+            })
+            .collect();
+        for f in &rows {
             let st = f[3];
             match st {
                 "01" => c.established += 1,
@@ -297,6 +312,13 @@ pub fn connections() -> ConnCensus {
                 "06" => c.time_wait += 1,
                 "0A" => continue, // LISTEN sockets have no peer
                 _ => {}
+            }
+            let local_port = f[1]
+                .rsplit(':')
+                .next()
+                .and_then(|p| u16::from_str_radix(p, 16).ok());
+            if !local_port.map(|p| listen_ports.contains(&p)).unwrap_or(false) {
+                continue; // outbound socket: its remote is a destination, not a source
             }
             // only IPv4 remotes are resolvable to a source key here; v6 still
             // counts toward the state totals above

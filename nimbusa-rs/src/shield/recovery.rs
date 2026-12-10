@@ -198,6 +198,11 @@ impl Machine {
                     acts.push(Action::OpenIncident(i.attack));
                     acts.push(Action::ApplyLevel(want));
                 } else if i.threat == Threat::Normal {
+                    // Anomaly may already have installed L1/L2 rules; leaving
+                    // NORMAL without rollback leaked them in the chain forever.
+                    if self.level > 0 {
+                        acts.push(Action::Rollback);
+                    }
                     self.reset_episode();
                     self.go(State::Normal, i.now);
                 } else if want.as_u8() > self.level {
@@ -344,6 +349,25 @@ mod tests {
         assert_eq!(m.state, State::Anomaly);
         assert!(!acts.iter().any(|a| matches!(a, Action::OpenIncident(_))));
         assert!(acts.contains(&Action::ApplyLevel(Level::RateLimit)));
+    }
+
+    #[test]
+    fn anomaly_exit_rolls_back_applied_level() {
+        let c = cfg();
+        let mut m = Machine::default();
+        // ELEVATED installs L1 in Anomaly; returning to NORMAL must roll back.
+        run(
+            &mut m,
+            &c,
+            &[
+                (10, 35, AttackType::TrafficSurge, true),
+                (15, 38, AttackType::TrafficSurge, true),
+            ],
+        );
+        assert_eq!(m.state, State::Anomaly);
+        let acts = run(&mut m, &c, &[(20, 5, AttackType::None, true)]);
+        assert!(acts.contains(&Action::Rollback), "leaked L1 rules: {:?}", acts);
+        assert_eq!(m.state, State::Normal);
     }
 
     #[test]
