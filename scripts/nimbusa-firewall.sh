@@ -85,7 +85,9 @@ add)
     ipset add -! "$SET" "$ip" && echo "blacklisted $ip"
   done; save ;;
 del)
-  for ip in $(resolve "$2"); do ipset del "$SET" "$ip" 2>/dev/null && echo "removed $ip" || echo "$ip not listed"; done
+  for ip in $(resolve "$2"); do
+    if ipset del "$SET" "$ip" 2>/dev/null; then echo "removed $ip"; else echo "$ip not listed"; fi
+  done
   save ;;
 list) ipset list "$SET" 2>/dev/null | sed -n '/Members:/,$p' | tail -n +2 ;;
 count) ipset list "$SET" 2>/dev/null | sed -n '/Members:/,$p' | tail -n +2 | grep -c . ;;
@@ -111,7 +113,8 @@ whitelist)
       for j in $(jails); do fail2ban-client set "$j" delignoreip "$ip" >/dev/null 2>&1; done
       echo "removed $ip from whitelist"
     done; gen_f2b ;;
-  list | *) [ -s "$WL" ] && cat "$WL" || echo "(whitelist empty)" ;;
+  list | *)
+    if [ -s "$WL" ]; then cat "$WL"; else echo "(whitelist empty)"; fi ;;
   esac ;;
 *)
   echo "usage: $0 {init|restore|add <ip|cidr|domain>|del <ip>|list|count|whitelist {add|del|list} <ip>}"

@@ -15,8 +15,11 @@ step "unit tests"
 ( cd "$REPO/nimbusa-rs" && cargo test 2>&1 | grep -E 'test result' )
 
 step "install"
-cd "$REPO" && bash scripts/install.sh >/tmp/nimbusa-install.log 2>&1 \
-  || { cat /tmp/nimbusa-install.log; fail "install.sh"; }
+cd "$REPO"
+if ! bash scripts/install.sh >/tmp/nimbusa-install.log 2>&1; then
+  cat /tmp/nimbusa-install.log
+  fail "install.sh"
+fi
 
 step "seed test config + warm baseline"
 python3 - <<'PYEOF'
@@ -53,7 +56,9 @@ grep -q "firewall.*HEALTHY" /tmp/health.out || fail "firewall not HEALTHY"
 step "surge must be TRAFFIC SURGE, never an attack"
 nimbusa ddos simulate surge --duration 14 > /tmp/surge.out 2>&1
 grep -q "TRAFFIC SURGE" /tmp/surge.out || fail "surge not classified as TRAFFIC SURGE"
-grep -q "DISTRIBUTED HTTP FLOOD" /tmp/surge.out && fail "surge misclassified as attack" || true
+if grep -q "DISTRIBUTED HTTP FLOOD" /tmp/surge.out; then
+  fail "surge misclassified as attack"
+fi
 
 step "fleet controller + flood (detect, block, persist, audit, ingest)"
 nimbusa fleet serve 9899 > /tmp/fleet.log 2>&1 &
