@@ -282,9 +282,8 @@ const SERIES_LEN: usize = 120;
 /// CLI simulations) interleave audit seq numbers and corrupt the chain.
 /// Unix: `flock(LOCK_EX|LOCK_NB)`. Other platforms: always the owner.
 #[cfg(unix)]
-fn acquire_engine_lock() -> Option<std::fs::File> {
+fn try_flock(path: &std::path::Path) -> Option<std::fs::File> {
     use std::os::unix::io::AsRawFd;
-    let path = crate::paths::var("engine.lock");
     if let Some(p) = path.parent() {
         let _ = std::fs::create_dir_all(p);
     }
@@ -292,13 +291,39 @@ fn acquire_engine_lock() -> Option<std::fs::File> {
         .create(true)
         .write(true)
         .truncate(false)
-        .open(&path)
+        .open(path)
         .ok()?;
     let rc = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
     if rc == 0 {
         Some(f)
     } else {
         None
+    }
+}
+
+#[cfg(unix)]
+fn acquire_engine_lock() -> Option<std::fs::File> {
+    // Primary: alongside the other state files. The fallback (system temp
+    // dir, e.g. unprivileged CI runners that cannot create
+    // /var/lib/nimbusa) is used ONLY when the primary file cannot be
+    // opened — never when it is merely contended, or a second engine
+    // would become a second writer via the fallback path.
+    use std::os::unix::io::AsRawFd;
+    let path = crate::paths::var("engine.lock");
+    if let Some(p) = path.parent() {
+        let _ = std::fs::create_dir_all(p);
+    }
+    match std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&path)
+    {
+        Ok(f) => {
+            let rc = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+            if rc == 0 { Some(f) } else { None }
+        }
+        Err(_) => try_flock(&std::env::temp_dir().join("nimbusa-engine.lock")),
     }
 }
 
