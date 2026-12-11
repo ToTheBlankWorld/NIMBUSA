@@ -1,10 +1,9 @@
 //! Tamper-evident security audit ledger.
 //!
-//! This is the "Blockchain & Cybersecurity" half of SIH1649, done at the size
-//! the problem actually calls for. Putting every packet on a chain would be
-//! theatre; what matters operationally is that the *security record* — every
-//! detection, mitigation, rollback and recovery — cannot be quietly edited
-//! after the fact.
+//! Putting every packet on a chain would be theatre; what matters
+//! operationally is that the *security record* — every detection,
+//! mitigation, rollback and recovery — cannot be quietly edited after the
+//! fact.
 //!
 //! So each event is canonically serialised, hashed with SHA-256 together with
 //! the hash of the record before it, and appended to a local chain. Changing,
@@ -12,7 +11,7 @@
 //! `nimbusa audit verify` says exactly where.
 //!
 //! The `AuditSink` boundary is deliberate: `LocalHashChainSink` is the one the
-//! system depends on, and an optional `BlockchainAnchorSink` can publish the
+//! system depends on, and an optional `ExternalAnchorSink` can publish the
 //! chain head somewhere external. If the anchor is unreachable, misconfigured,
 //! or slow, detection and mitigation carry on untouched — the anchor is never
 //! in the enforcement path.
@@ -133,7 +132,7 @@ impl AuditSink for LocalHashChainSink {
 /// and does not care whether it succeeds. Failures are counted and surfaced,
 /// never propagated: DDoS protection must keep running when the chain the
 /// operator wanted to anchor to is down.
-pub struct BlockchainAnchorSink {
+pub struct ExternalAnchorSink {
     pub command: String,
     pub anchored: u64,
     pub failures: u64,
@@ -144,9 +143,9 @@ pub struct BlockchainAnchorSink {
 }
 
 #[allow(dead_code)]
-impl BlockchainAnchorSink {
+impl ExternalAnchorSink {
     pub fn new(command: &str, every: u64) -> Self {
-        BlockchainAnchorSink {
+        ExternalAnchorSink {
             command: command.to_string(),
             anchored: 0,
             failures: 0,
@@ -160,9 +159,9 @@ impl BlockchainAnchorSink {
     }
 }
 
-impl AuditSink for BlockchainAnchorSink {
+impl AuditSink for ExternalAnchorSink {
     fn name(&self) -> &str {
-        "blockchain-anchor"
+        "external-anchor"
     }
     fn append(&mut self, _r: &Record) -> Result<(), String> {
         Ok(())
@@ -205,7 +204,7 @@ impl AuditSink for BlockchainAnchorSink {
 /// from the caller's point of view.
 pub struct Auditor {
     pub local: LocalHashChainSink,
-    pub anchor: Option<BlockchainAnchorSink>,
+    pub anchor: Option<ExternalAnchorSink>,
     pub enabled: bool,
     pub errors: u64,
     pub last_error: String,
@@ -216,7 +215,7 @@ impl Auditor {
         let anchor = if anchor_cmd.trim().is_empty() {
             None
         } else {
-            Some(BlockchainAnchorSink::new(anchor_cmd, 10))
+            Some(ExternalAnchorSink::new(anchor_cmd, 10))
         };
         Auditor {
             local: LocalHashChainSink::open(LocalHashChainSink::default_path()),
@@ -687,7 +686,7 @@ mod tests {
         let p = tmp("anchor");
         let mut a = Auditor {
             local: LocalHashChainSink::open(p.clone()),
-            anchor: Some(BlockchainAnchorSink::new(
+            anchor: Some(ExternalAnchorSink::new(
                 "exit 7", // always fails
                 1,
             )),
@@ -711,7 +710,7 @@ mod tests {
 
     #[test]
     fn unconfigured_anchor_is_inert() {
-        let mut s = BlockchainAnchorSink::new("", 1);
+        let mut s = ExternalAnchorSink::new("", 1);
         assert!(!s.configured());
         assert!(s.anchor("abc").is_ok());
         assert_eq!(s.anchored, 0);

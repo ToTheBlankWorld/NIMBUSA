@@ -1,4 +1,4 @@
-# NIMBUSA — SIH Demonstration Script
+# NIMBUSA — Demonstration Script
 
 Every command below actually exists. The simulator injects **synthetic
 telemetry into the local detector only** — it never sends traffic to anyone, and
@@ -100,7 +100,7 @@ nimbusa ddos mitigation    # the actual TTL'd rules, with incident id + reason
 ### 7 — Application stays available
 
 The IMPACT panel shows measured downtime. Because mitigation shed the flood, the
-protected services keep answering — the SIH-metrics strip shows `downtime 0s` (or
+protected services keep answering — the live metrics strip shows `downtime 0s` (or
 the real measured value if the app did degrade).
 
 ### 8 — The attack stops
@@ -148,7 +148,7 @@ reports `✗ audit chain TAMPERED` and names the first broken record.
 
 ---
 
-## The one-line pitch to the judges
+## The one-line pitch
 
 > NIMBUSA continuously observes cloud traffic, learns normal behaviour, detects
 > abnormal patterns using multiple signals, classifies potential DDoS attacks,

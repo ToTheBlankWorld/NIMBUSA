@@ -12,8 +12,6 @@
 
 Autonomous DDoS detection · mitigation · recovery · tamper-evident security audit
 
-SIH1649 — DDoS Protection System for Cloud · Ministry of Defence (MoD) · SAG, DRDO · Theme: Blockchain & Cybersecurity
-
 ![NIMBUSA SHIELD active incident](docs/screenshots/03-active-incident.png)
 
 *Active incident view: every point of the 80/100 score is explained by a live measurement.*
@@ -168,9 +166,8 @@ It **cannot** absorb an upstream-link-saturating volumetric flood; no single VPS
 | [Mitigation & recovery](docs/RECOVERY.md) | Escalation levels, isolation, recovery state machine, measured metrics |
 | [Security](docs/SECURITY.md) | Privilege model, injection surface, firewall safety, state integrity |
 | [Threat model](docs/THREAT_MODEL.md) | Threat → detection → mitigation → residual risk |
-| [Demo script](docs/DEMO.md) | Step-by-step SIH demonstration (safe, local-only simulator) |
+| [Demo script](docs/DEMO.md) | Step-by-step demonstration (safe, local-only simulator) |
 | [Limitations](docs/LIMITATIONS.md) | Honest protection boundary |
-| [SIH1649 mapping](docs/SIH1649_MAPPING.md) | Problem-statement requirements → features → tests |
 
 ## Build & test
 
@@ -226,7 +223,5 @@ NIMBUSA
 <div align="center">
 
 **NIMBUSA** — observe · learn · detect · explain · mitigate · recover · audit
-
-Built for SIH1649 · Blockchain & Cybersecurity
 
 </div>

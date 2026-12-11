@@ -63,7 +63,7 @@ that; the two are complementary layers, not substitutes.
   supported at the infrastructure level but is a deployment choice, not
   something the binary provisions.
 - **The audit anchor is optional and external.** The local hash chain is always
-  authoritative; the blockchain/notary anchor is best-effort and its
+  authoritative; the external notary anchor is best-effort and its
   availability is the operator's concern.
 - **Fleet mode is a minimal ingest, not a platform.** Agents can push
   finalized incidents (HMAC-signed) to a `nimbusa fleet serve` controller,

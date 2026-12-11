@@ -58,8 +58,8 @@ reports exactly where. The SHA-256 primitive is implemented in-tree (verified
 against NIST vectors) so the chain works on an air-gapped box with no external
 crate to fetch.
 
-An optional external anchor (`audit.anchor_cmd`) can publish the chain head to a
-notary or blockchain. It is **best-effort only**: if it is unreachable,
+An optional external anchor (`audit.anchor_cmd`) can publish the chain head to an
+external notary/audit service. It is **best-effort only**: if it is unreachable,
 misconfigured or slow, detection and mitigation are unaffected — the anchor is
 never in the enforcement path.
 

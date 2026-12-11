@@ -2,11 +2,10 @@
 
 ## 1. Problem
 
-SIH1649 asks for a DDoS protection system for cloud infrastructure that detects
-suspicious traffic (from single sources, ranges, or coordinated distributed
-sources), protects against it automatically, recovers automatically, maintains
-high availability, and — under the *Blockchain & Cybersecurity* theme — keeps a
-trustworthy security record.
+Cloud infrastructure faces DDoS attacks from single sources, ranges, and
+coordinated distributed sources. A host-resident defense must detect
+suspicious traffic, protect against it automatically, recover automatically,
+maintain high availability, and keep a trustworthy security record.
 
 ## 2. Shape of the solution
 

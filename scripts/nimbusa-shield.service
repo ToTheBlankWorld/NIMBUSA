@@ -1,6 +1,6 @@
 [Unit]
 Description=NIMBUSA SHIELD — autonomous DDoS detection, mitigation, recovery & audit
-Documentation=https://github.com/ToTheBlankWorld/NIMBUSA (NIMBUSA — SIH1649)
+Documentation=https://github.com/ToTheBlankWorld/NIMBUSA
 After=network-online.target docker.service
 Wants=network-online.target
 
