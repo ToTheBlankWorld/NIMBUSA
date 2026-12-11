@@ -38,7 +38,11 @@ No configuration to get started. No external services, databases, or ML runtime.
   <img src="docs/screenshots/05-cli.png" width="49%" alt="CLI status, explainability, and audit verification">
 </p>
 
-*Left: SHIELD dashboard with live score, graphs, mitigation readiness, and health. Right: the same explainable verdict from the CLI.*
+*Left: SHIELD dashboard mid-simulation — score climbing, top source already risk-scored. Right: the same explainable verdict from the CLI.*
+
+![Traffic tab: live per-interface rates and bandwidth history](docs/screenshots/06-traffic.png)
+
+*Traffic tab: live per-interface rates straight from `/proc/net/dev` (no vnstat needed), with historical bandwidth below.*
 
 ## Why NIMBUSA
 
